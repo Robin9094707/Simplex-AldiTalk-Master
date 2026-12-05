@@ -239,3 +239,59 @@ with sync_playwright() as pw:
         blocked=evaluate_usage(True)
         assert blocked["kind"]=="notEligible" and page.evaluate("usageClicks")==0, (change,blocked)
     print("0 GB portal parity: tagged action + closed free dialog matched; unrelated, paid, ambiguous and ineligible variants rejected.")
+
+# Foreground fill mode: a provider-confirmed result is read before each next
+# step. A plain 1 GB button above threshold never runs, even if enabled.
+with sync_playwright() as pw:
+    engine = os.environ.get("TEST_BROWSER", "chromium")
+    options = {"executable_path": os.environ["TEST_BROWSER_PATH"]} if "TEST_BROWSER_PATH" in os.environ else {}
+    browser=getattr(pw, engine).launch(**options)
+    page=browser.new_page(viewport={"width":390, "height":760})
+    page.route("**/*",lambda route:route.fulfill(content_type="text/html",body=LIVE_LAYOUT) if route.request.url==URL else route.abort())
+    def evaluate_fill(book=False):
+        return page.evaluate("(b)=>{"+SOURCE+";return JSON.parse(run(b,false,3072));}",book)
+    def set_amount(mb):
+        page.evaluate("""mb=>{
+          const h=document.querySelector('#usage-remaining');
+          h.textContent=mb===0?'0 GB':(mb%1024===0 ? (mb/1024)+' GB':mb+' MB');
+          document.querySelector('[role=progressbar]').setAttribute('aria-label',(mb/256)+'%');
+        }""",mb)
+    def set_offer(label):
+        page.locator("#usage-topup").locator("one-text").evaluate("(e,s)=>e.textContent=s",label)
+
+    page.goto(URL)
+    set_amount(1250)
+    assert evaluate_fill(True)["kind"]=="notEligible" and page.evaluate("usageClicks")==0
+    set_offer("1 GB kostenlos nachbuchen")
+    assert evaluate_fill()["eligible"] and page.evaluate("usageClicks")==0
+    assert evaluate_fill(True)["kind"]=="clicked" and page.evaluate("usageClicks")==1
+    set_amount(2274)
+    assert evaluate_fill(True)["kind"]=="notEligible" and page.evaluate("usageClicks")==1
+
+    page.goto(URL)
+    assert evaluate_fill(True)["kind"]=="clicked"
+    set_amount(1024)
+    assert evaluate_fill(True)["kind"]=="notEligible" and page.evaluate("usageClicks")==1
+    set_offer("1 GB gratis nachbuchen")
+    assert evaluate_fill(True)["kind"]=="clicked"
+    set_amount(2048)
+    assert evaluate_fill(True)["kind"]=="clicked"
+    set_amount(3072)
+    assert evaluate_fill(True)["kind"]=="notEligible" and page.evaluate("usageClicks")==3
+    assert evaluate_fill()["totalMB"]==3072
+
+    page.goto(URL)
+    set_amount(1024)
+    set_offer("1 GB kostenlos nachbuchen")
+    page.locator("#usage-topup").evaluate("(e)=>e.setAttribute('aria-disabled','true')")
+    assert evaluate_fill(True)["kind"]=="notEligible" and page.evaluate("usageClicks")==0
+    page.locator("#usage-topup").evaluate("(e)=>e.removeAttribute('aria-disabled')")
+    page.locator("#usage-topup").evaluate("(e)=>e.insertAdjacentText('beforeend',' 2,99 €')")
+    assert evaluate_fill(True)["kind"]=="notEligible" and page.evaluate("usageClicks")==0
+    print("Fill up to 3 GB: explicit offers only above threshold, exact cap, disabled and paid offers rejected.")
+    page.goto(URL)
+    set_amount(1600)
+    set_offer("1 GB kostenlos nachbuchen")
+    page.locator("#usage-bonus").evaluate("(e)=>e.textContent='500 MB'")
+    assert evaluate_fill()["totalMB"]==2100
+    assert evaluate_fill(True)["kind"]=="notEligible" and page.evaluate("usageClicks")==0

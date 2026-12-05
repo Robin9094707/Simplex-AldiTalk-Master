@@ -11,12 +11,14 @@ struct PortalState: Decodable, Equatable {
     let eligible: Bool?
     let free: Bool?
     let buttonDetected: Bool?
+    let totalMB: Double?
 }
 
 struct VolumeRecord: Codable {
     let label: String
     let date: Date
     let primaryMB: Double
+    let totalMB: Double?
 }
 
 @MainActor
@@ -185,7 +187,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
             let state = try await requestState(fresh: true)
             apply(state)
             if pending, let baseline = defaults.object(forKey: Self.pendingKey + ".base") as? Double,
-               state.kind == "ready", let amount = state.primaryMB, amount >= baseline + 768 {
+               state.kind == "ready", let amount = amountForPending(state), amount >= baseline + 768 {
                 markConfirmed()
                 success = true
                 message = "Nachbuchung bestätigt. Jetzt \(state.label ?? "mehr Datenvolumen") im Inland."
@@ -195,7 +197,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
         } catch { failure() }
     }
 
-    func buy() async {
+    func buy(upToThree: Bool = false) async {
         guard !working, !pending, !portalPresented else { return }
         working = true
         success = false
@@ -203,50 +205,99 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
         verificationNeeded = false
         message = "Prüfe, ob die kostenlose Nachbuchung verfügbar ist …"
         defer { working = false }
+        let ceiling = upToThree ? 3072 : 0
+        var confirmed = 0
         do {
-            let state = try await requestState(fresh: false)
-            apply(state)
-            guard state.kind == "ready", state.free == true, state.eligible == true else { return }
-            guard let baseline = state.primaryMB, baseline.isFinite else { return }
-            guard UIApplication.shared.applicationState == .active else {
-                message = "Öffne die App, um die kostenlose Nachbuchung zu bestätigen."
-                return
-            }
-
-            // Preserve uncertainty across app exits or interruptions. No automatic replay.
-            pending = true
-            defaults.set(baseline, forKey: Self.pendingKey + ".base")
-            defaults.set(true, forKey: Self.pendingKey)
-            let clicked = try await probe(book: true)
-            if clicked.kind != "clicked" {
-                markConfirmed() // The injected script explicitly returned without a click.
-                apply(clicked)
-                return
-            }
-            let point = clicked.primaryMB ?? baseline
-            defaults.set(point, forKey: Self.pendingKey + ".base")
-            message = "Warte auf die Bestätigung von ALDI TALK …"
-            for _ in 0..<18 {
-                try await Task.sleep(for: .milliseconds(500))
-                if let status = terminalState() { apply(status); break }
-                let after = try await probe(book: false)
-                if ["login", "verification", "blocked"].contains(after.kind) {
-                    apply(after); return
-                }
-                if after.kind == "ready", let amount = after.primaryMB, amount >= point + 768 {
-                    save(after)
-                    markConfirmed()
-                    success = true
-                    message = "1 GB gratis nachgebucht. Jetzt \(after.label ?? "mehr Datenvolumen") im Inland."
+            for _ in 0..<(upToThree ? 3 : 1) {
+                try Task.checkCancellation()
+                let state = try await requestState(fresh: false, ceilingMB: ceiling)
+                apply(state)
+                guard state.kind == "ready", state.free == true, state.eligible == true,
+                      let baseline = state.totalMB, baseline.isFinite else {
+                    if confirmed > 0 && state.kind == "ready" {
+                        success = true
+                        message = summary(confirmed, state: state) +
+                            (baselineAtCap(state) ? " Ein weiteres GB würde das 3-GB-Limit überschreiten."
+                                                 : " Das Portal bietet kein weiteres passendes Gratis-GB an.")
+                    } else if upToThree && state.kind == "ready" && baselineAtCap(state) {
+                        message = "Ein weiteres GB würde das 3-GB-Limit überschreiten. Nichts gebucht."
+                    }
                     return
                 }
+                guard UIApplication.shared.applicationState == .active else {
+                    message = confirmed > 0 ? summary(confirmed, state: state) + " Vorgang im Hintergrund gestoppt."
+                        : "Öffne die App, um die kostenlose Nachbuchung zu bestätigen."
+                    return
+                }
+
+                // One in-flight click at most. Only proceed on a confirmed increase.
+                pending = true
+                defaults.set(baseline, forKey: Self.pendingKey + ".base")
+                defaults.set(true, forKey: Self.pendingKey + ".combined")
+                defaults.set(true, forKey: Self.pendingKey)
+                let clicked = try await probe(book: true, ceilingMB: ceiling)
+                if clicked.kind != "clicked" {
+                    markConfirmed() // Explicitly no click, so no uncertain outcome.
+                    apply(clicked)
+                    if confirmed > 0 && clicked.kind == "notEligible" {
+                        success = true
+                        message = summary(confirmed, state: clicked) + " Kein weiteres Gratis-GB freigegeben."
+                    }
+                    return
+                }
+                let point = clicked.totalMB ?? baseline
+                defaults.set(point, forKey: Self.pendingKey + ".base")
+                message = "Warte auf die Bestätigung von ALDI TALK …"
+                var verified: PortalState?
+                for _ in 0..<18 {
+                    try await Task.sleep(for: .milliseconds(500))
+                    if let status = terminalState() { apply(status); return }
+                    let after = try await probe(book: false, ceilingMB: ceiling)
+                    if ["login", "verification", "blocked"].contains(after.kind) {
+                        apply(after); return
+                    }
+                    if after.kind == "ready", let amount = after.totalMB, amount >= point + 768 {
+                        verified = after
+                        break
+                    }
+                }
+                guard let after = verified else {
+                    let prefix = confirmed > 0 ? "\(confirmed) GB bestätigt. " : ""
+                    message = prefix + "Letzte Buchung nicht sicher bestätigt. Prüfe im Portal; kein erneuter Versuch."
+                    return
+                }
+                save(after)
+                markConfirmed()
+                confirmed += 1
+                success = true
+                message = summary(confirmed, state: after)
+                if upToThree && baselineAtCap(after) { return }
             }
-            if !loginNeeded && !verificationNeeded { message = "Buchung nicht sicher bestätigt. Prüfe im Portal; ich versuche sie nicht erneut." }
         } catch { failure() }
     }
 
+    private func baselineAtCap(_ state: PortalState) -> Bool {
+        state.totalMB.map { $0 + 1024 > 3072 } ?? true
+    }
+
+    private func summary(_ count: Int, state: PortalState) -> String {
+        if let total = state.totalMB { return "\(count) GB gratis nachgebucht. Inlandsvolumen: \(volumeLabel(total))." }
+        return "\(count) GB gratis nachgebucht."
+    }
+
+    private func volumeLabel(_ mb: Double) -> String {
+        if mb < 1024 { return "\(Int(mb.rounded())) MB" }
+        let value = (mb / 1024).formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "de_DE")))
+        return "\(value) GB"
+    }
+
+    private func amountForPending(_ state: PortalState) -> Double? {
+        // Older app versions stored primary allowance only.
+        defaults.bool(forKey: Self.pendingKey + ".combined") ? state.totalMB : state.primaryMB
+    }
+
     private func empty(_ kind: String) -> PortalState {
-        PortalState(kind: kind, label: nil, primaryMB: nil, bonusMB: nil, eligible: nil, free: nil, buttonDetected: nil)
+        PortalState(kind: kind, label: nil, primaryMB: nil, bonusMB: nil, eligible: nil, free: nil, buttonDetected: nil, totalMB: nil)
     }
 
     private func terminalState() -> PortalState? {
@@ -254,7 +305,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
         return nil
     }
 
-    private func requestState(fresh: Bool) async throws -> PortalState {
+    private func requestState(fresh: Bool, ceilingMB: Int = 0) async throws -> PortalState {
         try await prepare()
         let age = lastLoad.map { Date().timeIntervalSince($0) } ?? .infinity
         if !isOverview(light.url) || !lightReady || age > (fresh ? 12 : 30) {
@@ -266,7 +317,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
             try Task.checkCancellation()
             if let state = terminalState() { return state }
             if lightReady && !light.isLoading {
-                let state = try await probe(book: false)
+                let state = try await probe(book: false, ceilingMB: ceilingMB)
                 if ["ready", "login", "verification", "blocked"].contains(state.kind) { return state }
                 if state.kind == "unsupported",
                    lastLoad.map({ Date().timeIntervalSince($0) > 10 }) == true { return state }
@@ -276,10 +327,10 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
         return empty("slow")
     }
 
-    private func probe(book: Bool, authOnly: Bool = false) async throws -> PortalState {
+    private func probe(book: Bool, authOnly: Bool = false, ceilingMB: Int = 0) async throws -> PortalState {
         guard let url = light.url, known(url), let script, !book || isOverview(url) else { return empty("wrongPage") }
-        let result = try await light.callAsyncJavaScript(script + "\nreturn run(shouldBook, detectAuth);",
-            arguments: ["shouldBook": book, "detectAuth": authOnly], in: nil, contentWorld: .defaultClient)
+        let result = try await light.callAsyncJavaScript(script + "\nreturn run(shouldBook, detectAuth, capMB);",
+            arguments: ["shouldBook": book, "detectAuth": authOnly, "capMB": ceilingMB], in: nil, contentWorld: .defaultClient)
         guard let raw = result as? String else { return empty("unsupported") }
         return try JSONDecoder().decode(PortalState.self, from: Data(raw.utf8))
     }
@@ -290,9 +341,9 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
             save(state)
             lastLoad = Date()
             if state.eligible == true {
-                message = "Unter 1 GB. Kostenlose Nachbuchung laut Portal verfügbar."
+                message = "Das Portal bietet ein kostenloses GB an."
             } else if let amount = state.primaryMB, amount + (state.bonusMB ?? 0) >= 1024 {
-                message = "Noch mindestens 1 GB für das Inland. Es wurde nichts gebucht."
+                message = "Mindestens 1 GB vorhanden. Kein weiteres Gratis-GB für diese Aktion freigegeben."
             } else if state.buttonDetected == true && state.free != true {
                 message = "1-GB-Knopf erkannt, aber kein sicherer Gratis-Hinweis. Es wurde nichts gebucht."
             } else if state.buttonDetected == true {
@@ -317,7 +368,9 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
 
     private func save(_ state: PortalState) {
         guard let label = state.label, let amount = state.primaryMB, amount.isFinite, amount >= 0 else { return }
-        let value = VolumeRecord(label: label, date: Date(), primaryMB: amount)
+        let total = state.totalMB
+        let shown = (total ?? amount) > amount ? volumeLabel(total ?? amount) : label
+        let value = VolumeRecord(label: shown, date: Date(), primaryMB: amount, totalMB: total)
         record = value
         if let blob = try? JSONEncoder().encode(value) { defaults.set(blob, forKey: Self.recordKey) }
     }
@@ -326,6 +379,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
         pending = false
         defaults.removeObject(forKey: Self.pendingKey)
         defaults.removeObject(forKey: Self.pendingKey + ".base")
+        defaults.removeObject(forKey: Self.pendingKey + ".combined")
     }
 
     func clearPendingAfterReview() {

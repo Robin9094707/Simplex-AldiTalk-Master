@@ -2,6 +2,10 @@
 
 Unabhängige native iPhone-App ab iOS 26. Kein eigener Server, keine Registrierung bei Simplex, kein Tracking. Nicht mit ALDI TALK verbunden. Die App ändert keinen Tarif und lädt kein Guthaben auf.
 
+## Version 1.0.4
+
+**Bis 3 GB gratis auffüllen** prüft jeden 1-GB-Schritt erneut. Erst wenn die vorige Buchung durch den neuen Datenstand bestätigt wurde, kann die App die nächste auslösen. Sie überschreitet das gewählte Restvolumen-Limit nicht. Laut ALDI TALK gilt normalerweise weniger als 1 GB; ein bloß aktiver Knopf ohne ausdrückliches Gratis-Angebot hebt die Schwelle nicht auf. Preise, unklare Ergebnisse und notwendige Verifikationen stoppen den Ablauf.
+
 ## Version 1.0.3
 
 Erkennt den offiziellen 1-GB-Knopf bei 0 MB auch dann, wenn der konkrete Gratis-Hinweis im geschlossenen Dialog „Unendlich nachbuchen“ steht. Der Dialog muss zur selben Verbrauchsübersicht gehören. Tarif, Schwelle und Preis müssen weiter passen; mehrdeutige oder kostenpflichtige Angebote werden nicht verwendet.

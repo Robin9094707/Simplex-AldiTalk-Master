@@ -1,6 +1,6 @@
 // Runs in an isolated WebKit world, only on the provider's overview.
 // Reads the rendered page; never reads storage, credentials, or request internals.
-const run = (book, authOnly = false) => {
+const run = (book, authOnly = false, ceilingMB = 0) => {
   const trusted = location.protocol === "https:" && (!location.port || location.port === "443");
   const portal = trusted && ["www.alditalk-kundenportal.de","alditalk-kundenportal.de"].includes(location.hostname);
   const signin = trusted && location.hostname === "login.alditalk-kundenbetreuung.de";
@@ -63,6 +63,9 @@ const run = (book, authOnly = false) => {
     const m=/^([\d]+(?:[.,][\d]+)?)\s*(MB|GB)$/i.exec(s);
     return m ? Number(m[1].replace(",","."))*(m[2].toUpperCase()==="GB"?1024:1) : NaN;
   };
+  // Above the standard threshold a plain "1 GB" action is not consent or
+  // free-price evidence. Only a provider action explicitly labeled free qualifies.
+  const explicitOffer = s => /^(?:1 GB (?:gratis|kostenlos) nachbuchen|(?:gratis|kostenlos) 1 GB nachbuchen)$/i.test(s);
   const state=[];
   for(const g of groups){
     const elems=walk(g).filter(display), bs=buttons(elems);
@@ -82,7 +85,7 @@ const run = (book, authOnly = false) => {
     const refined=m ? total*Number(m[1])/100 : shown;
     if(!Number.isFinite(refined)||refined<0||refined>total||Math.abs(shown-refined)>65) continue;
     const atOneWithoutPrecision=!m && shown===1024;
-    const controls=bs.filter(e=>t(e)==="1 GB"||clean(e.textContent)==="1 GB");
+    const controls=bs.filter(e=>t(e)==="1 GB"||clean(e.textContent)==="1 GB"||explicitOffer(t(e)));
     state.push({locale,total,remaining:refined,display:levels[0],controls,atOneWithoutPrecision});
   }
   const main=state.filter(s=>s.locale==="domestic" && s.total===25*1024);
@@ -99,9 +102,8 @@ const run = (book, authOnly = false) => {
     for(let n=e;n;n=n.assignedSlot || n.parentElement || n.getRootNode()?.host) if(test(n)) return n;
   };
   const meter=b && ancestor(b,n=>n.localName==="one-usage-meter");
-  const boundFreeDialog = () => {
-    // At 0 GB, the portal leaves the official price notice in a closed dialog.
-    // Accept only the observed usage-panel structure and its sole visible action.
+  const actionPanel = () => {
+    // Match the known consumption panel and its sole visible purchase control.
     if (!meter || host?.localName!=="one-button" || host.getAttribute("slot")!=="action" ||
         host.getAttribute("variant")!=="solid" || meter.getAttribute("variant")!=="gauge") return false;
     const panel=ancestor(meter,n=>n.localName==="one-panel");
@@ -109,6 +111,10 @@ const run = (book, authOnly = false) => {
     const actions=Array.from(panel.querySelectorAll('one-usage-meter one-button[slot="action"]')).filter(display);
     if (actions.length!==1 || actions[0]!==host) return false;
     if (!Array.from(panel.querySelectorAll("one-heading")).some(e=>display(e)&&t(e)==="Verbrauchsübersicht")) return false;
+    return panel;
+  };
+  const boundFreeDialog = panel => {
+    // At 0 GB, the portal leaves the official price notice in a closed dialog.
     const dialogs=Array.from(panel.querySelectorAll("one-modal")).filter(modal=>{
       if (ancestor(modal,n=>n.localName==="one-panel")!==panel) return false;
       const dialog=modal.shadowRoot?.querySelector('[role="dialog"][aria-labelledby]');
@@ -125,9 +131,16 @@ const run = (book, authOnly = false) => {
   // unrelated dialog. In the actual portal require the panel-bound proof.
   const visibleFree=all.some(e=>e.localName!=="slot" && e.children.length===0 &&
     !ancestor(e,n=>n.localName==="one-modal") && freeTerms.test(t(e)) && !paid(t(e)));
-  const free=!localPaid && (meter ? boundFreeDialog() : visibleFree);
-  const data={label:base.display,primaryMB:base.remaining,bonusMB:bonus,
-    buttonDetected:base.controls.length===1,eligible:free&&enabled&&!base.atOneWithoutPrecision&&base.remaining+bonus<1024,free};
+  const panel=meter && actionPanel();
+  const standardFree=!localPaid && (meter ? !!panel && boundFreeDialog(panel) : visibleFree);
+  const explicitFree=!localPaid && !!panel && explicitOffer(t(b));
+  const free=standardFree||explicitFree;
+  const totalMB=base.remaining+bonus;
+  const enoughHeadroom=ceilingMB===0 || (ceilingMB===3072 && totalMB+1024<=ceilingMB);
+  const eligible=enabled&&enoughHeadroom&&
+    (explicitFree||(standardFree&&!base.atOneWithoutPrecision&&totalMB<1024));
+  const data={label:base.display,primaryMB:base.remaining,bonusMB:bonus,totalMB,
+    buttonDetected:base.controls.length===1,eligible,free};
   if(!book || authOnly) return out("ready",data);
   // Only after a native foreground confirmation and a second atomic UI check.
   if(!data.eligible) return out("notEligible",data);

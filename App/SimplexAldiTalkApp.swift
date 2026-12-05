@@ -75,6 +75,7 @@ struct Dashboard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showInfo = false
     @State private var askBook = false
+    @State private var askFill = false
     @State private var askClear = false
     @State private var askResetPending = false
 
@@ -164,7 +165,13 @@ struct Dashboard: View {
             Button("Kostenlosen Vorgang starten") { Task { await model.buy() } }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Simplex prüft dein aktuelles Restvolumen. Gebucht wird nur, wenn du unter 1 GB liegst und das Portal den kostenlosen 1-GB-Knopf anbietet.")
+            Text("Simplex prüft dein Restvolumen und die Freigabe. Gebucht wird nur, wenn ALDI TALK genau 1 GB kostenlos anbietet.")
+        }
+        .confirmationDialog("Bis 3 GB auffüllen?", isPresented: $askFill, titleVisibility: .visible) {
+            Button("Kostenloses Auffüllen starten") { Task { await model.buy(upToThree: true) } }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Maximal 3 GB Restvolumen. Jedes Gratis-GB wird erst bestätigt, bevor das nächste geprüft wird. Es werden keine kostenpflichtigen Pakete gestartet.")
         }
         .confirmationDialog("Lokale Sitzung löschen?", isPresented: $askClear, titleVisibility: .visible) {
             Button("Sitzung löschen", role: .destructive) { Task { await model.eraseLocalSession() } }
@@ -203,7 +210,7 @@ struct Dashboard: View {
                 .font(.system(.largeTitle, design: .rounded, weight: .bold))
                 .monospacedDigit()
                 .accessibilityLabel(model.record?.label ?? "Noch kein Datenstand")
-            let value = model.record.map { min(1, max(0, $0.primaryMB / (25 * 1024))) } ?? 0
+            let value = model.record.map { min(1, max(0, ($0.totalMB ?? $0.primaryMB) / (25 * 1024))) } ?? 0
             ProgressView(value: value)
                 .tint(teal)
                 .accessibilityLabel("Anteil am 25-GB-Inlandstarif")
@@ -233,6 +240,12 @@ struct Dashboard: View {
                     .font(.headline)
             }
             .buttonStyle(.glassProminent)
+            .disabled(model.working || model.pending)
+            Button { askFill = true } label: {
+                Label("Bis 3 GB gratis auffüllen", systemImage: "plus.circle")
+                    .frame(maxWidth: .infinity, minHeight: 34)
+            }
+            .buttonStyle(.glass)
             .disabled(model.working || model.pending)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) { checkButton; portalButton }
