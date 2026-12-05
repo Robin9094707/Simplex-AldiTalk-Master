@@ -68,16 +68,14 @@ with sync_playwright() as pw:
     def auth_route(route):
         url = route.request.url.split("?", 1)[0]
         if url == URL:
-            if "sample_session=active" in route.request.all_headers().get("cookie", ""):
+            if any(c["name"] == "sample_session" and c["value"] == "active" for c in context.cookies(URL)):
                 return route.fulfill(content_type="text/html", body=HTML)
             return route.fulfill(content_type="text/html", body=f'<script>location.replace("{login}")</script>')
         if url == login:
             page_html = '<form action="'+callback+'"><input autocomplete="username"><input type="password" autocomplete="current-password"><button>Anmelden</button></form>'
             return route.fulfill(content_type="text/html", body=page_html)
         if url == callback and route.request.is_navigation_request():
-            return route.fulfill(content_type="text/html",headers={
-                "Set-Cookie":"sample_session=active; HttpOnly; Secure; SameSite=Lax; Path=/"
-            }, body='<p id="wait">Weiterleitung …</p>')
+            return route.fulfill(content_type="text/html", body='<p id="wait">Weiterleitung …</p>')
         if url == unrelated:
             return route.fulfill(content_type="text/html",body=HTML)
         return route.abort()
@@ -93,7 +91,12 @@ with sync_playwright() as pw:
         assert auth_probe(True)=="wrongPage"                # can't book from callback
         page.locator("#wait").evaluate("(e)=>e.outerHTML='<button>Abmelden</button>'")
         assert auth_probe()=="signedIn"                     # positive signed-in signal
+        # Mock the provider-owned cookie in the browser's real cookie jar.
+        # WebKit's intercepted response does not reliably process Set-Cookie.
+        context.add_cookies([{"name":"sample_session", "value":"active", "url":URL,
+                              "httpOnly":True, "secure":True, "sameSite":"Lax"}])
         page.goto(URL)
+        page.locator("#remaining").wait_for()
         assert auth_probe()=="ready" and auth_probe(True)=="wrongPage"
         assert page.evaluate("clicks")==0 and "sample_session" not in page.evaluate("document.cookie")
         assert evaluate(True)["kind"]=="clicked" and page.evaluate("clicks")==1
