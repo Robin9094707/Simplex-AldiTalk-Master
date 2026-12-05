@@ -10,6 +10,7 @@ struct PortalState: Decodable, Equatable {
     let bonusMB: Double?
     let eligible: Bool?
     let free: Bool?
+    let buttonDetected: Bool?
 }
 
 struct VolumeRecord: Codable {
@@ -245,7 +246,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     private func empty(_ kind: String) -> PortalState {
-        PortalState(kind: kind, label: nil, primaryMB: nil, bonusMB: nil, eligible: nil, free: nil)
+        PortalState(kind: kind, label: nil, primaryMB: nil, bonusMB: nil, eligible: nil, free: nil, buttonDetected: nil)
     }
 
     private func terminalState() -> PortalState? {
@@ -292,8 +293,12 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
                 message = "Unter 1 GB. Kostenlose Nachbuchung laut Portal verfügbar."
             } else if let amount = state.primaryMB, amount + (state.bonusMB ?? 0) >= 1024 {
                 message = "Noch mindestens 1 GB für das Inland. Es wurde nichts gebucht."
+            } else if state.buttonDetected == true && state.free != true {
+                message = "1-GB-Knopf erkannt, aber kein sicherer Gratis-Hinweis. Es wurde nichts gebucht."
+            } else if state.buttonDetected == true {
+                message = "Der Gratis-Knopf ist gerade nicht freigegeben. Es wurde nichts gebucht."
             } else {
-                message = "Das Portal bietet hier keine eindeutig kostenlose Nachbuchung an."
+                message = "Kein eindeutiger 1-GB-Knopf in der Inland-Kachel. Es wurde nichts gebucht."
             }
         case "login":
             loginNeeded = true

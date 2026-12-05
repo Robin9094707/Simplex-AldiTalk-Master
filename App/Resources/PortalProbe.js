@@ -88,12 +88,42 @@ const run = (book, authOnly = false) => {
   const main=state.filter(s=>s.locale==="domestic" && s.total===25*1024);
   if(main.length!==1) return out(signedIn() ? "signedIn" : "unsupported");
   const base=main[0];
-  const bonus=state.filter(s=>s.locale==="bonus").reduce((n,s)=>n+s.remaining,0);
-  const free=words.some(s=>/Sobald du weniger als 1 GB übrig hast, kannst du kostenlos ein weiteres GB nachbuchen\./i.test(s));
+  const bonusCards=state.filter(s=>s.locale==="bonus");
+  const bonus=bonusCards.reduce((n,s)=>n+s.remaining,0);
   const b=base.controls[0], host=b && component(b);
   const enabled=base.controls.length===1 && !b.disabled && b.getAttribute("aria-disabled")!=="true" &&
     !(host?.localName === "one-button" && (host.hasAttribute("disabled") || host.getAttribute("aria-disabled")==="true"));
-  const data={label:base.display,primaryMB:base.remaining,bonusMB:bonus,eligible:free&&enabled&&!base.atOneWithoutPrecision&&base.remaining+bonus<1024,free};
+  const freeTerms = /Sobald du weniger als 1 GB übrig hast, kannst du kostenlos ein weiteres GB nachbuchen\./i;
+  const paid = text => /(?:^|[^\d])(?:[1-9]\d*(?:[.,]\d{1,2})?|0[.,](?!00)\d{1,2})\s*(?:€|EUR)|kostenpflichtig|gegen Aufpreis/i.test(text);
+  const ancestor = (e, test) => {
+    for(let n=e;n;n=n.assignedSlot || n.parentElement || n.getRootNode()?.host) if(test(n)) return n;
+  };
+  const meter=b && ancestor(b,n=>n.localName==="one-usage-meter");
+  const boundFreeDialog = () => {
+    // At 0 GB, the portal leaves the official price notice in a closed dialog.
+    // Accept only the observed usage-panel structure and its sole visible action.
+    if (!meter || host?.localName!=="one-button" || host.getAttribute("slot")!=="action" ||
+        host.getAttribute("variant")!=="solid" || meter.getAttribute("variant")!=="gauge") return false;
+    const panel=ancestor(meter,n=>n.localName==="one-panel");
+    if (!panel) return false;
+    const actions=Array.from(panel.querySelectorAll('one-usage-meter one-button[slot="action"]')).filter(display);
+    if (actions.length!==1 || actions[0]!==host) return false;
+    if (!Array.from(panel.querySelectorAll("one-heading")).some(e=>display(e)&&t(e)==="Verbrauchsübersicht")) return false;
+    const dialogs=Array.from(panel.querySelectorAll("one-modal")).filter(modal=>{
+      if (ancestor(modal,n=>n.localName==="one-panel")!==panel) return false;
+      const dialog=modal.shadowRoot?.querySelector('[role="dialog"][aria-labelledby]');
+      if(!dialog) return false;
+      const title=modal.shadowRoot.getElementById(dialog.getAttribute("aria-labelledby"));
+      const sameOffer=clean(title?.textContent)==="Unendlich nachbuchen";
+      const terms=clean(modal.textContent);
+      return sameOffer&&freeTerms.test(terms)&&/ohne weitere Kosten/i.test(terms)&&!paid(terms);
+    });
+    return dialogs.length===1;
+  };
+  const localPaid = paid(clean(host?.textContent)) || paid(clean(meter?.textContent));
+  const free=!localPaid && (words.some(s=>freeTerms.test(s)) || boundFreeDialog());
+  const data={label:base.display,primaryMB:base.remaining,bonusMB:bonus,
+    buttonDetected:base.controls.length===1,eligible:free&&enabled&&!base.atOneWithoutPrecision&&base.remaining+bonus<1024,free};
   if(!book || authOnly) return out("ready",data);
   // Only after a native foreground confirmation and a second atomic UI check.
   if(!data.eligible) return out("notEligible",data);

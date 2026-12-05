@@ -161,3 +161,81 @@ with sync_playwright() as pw:
     page.locator("#projected-buy").evaluate("(e)=>e.removeAttribute('disabled')")
     assert evaluate_projected(book=True)["kind"]=="clicked" and page.evaluate("projectedClicks")==1
     print("Projected mobile labels: login, volume, hidden price, disabled control, one verified free click passed.")
+
+# The previously missed case on the actual portal: one active 1 GB action
+# and a closed provider dialog in the same consumption panel.
+LIVE_LAYOUT = """<!doctype html><meta charset="utf-8">
+<one-panel id="usage-panel">
+ <one-heading level="2">Verbrauchsübersicht</one-heading>
+ <one-stack role="group" aria-label="Element 1 von 3">
+  <one-usage-meter variant="gauge">
+   <div role="progressbar" aria-label="0%" style="height:5px"></div>
+   <one-heading id="usage-remaining">0 GB</one-heading><one-text>von 25 GB</one-text>
+   <one-button>Inland</one-button>
+   <one-button variant="solid" slot="action" id="usage-topup"><one-text>1 GB</one-text></one-button>
+  </one-usage-meter>
+ </one-stack>
+ <one-stack role="group" aria-label="Element 2 von 3">
+  <one-usage-meter variant="gauge">
+   <one-heading id="usage-bonus">0 GB</one-heading><one-text>von 1 GB</one-text>
+   <one-button>Inland &amp; EU</one-button>
+  </one-usage-meter>
+ </one-stack>
+ <one-stack role="group" aria-label="Element 3 von 3">
+  <one-usage-meter variant="gauge">
+   <one-heading>15 GB</one-heading><one-text>von 15 GB</one-text><one-button>Roaming EU</one-button>
+  </one-usage-meter>
+ </one-stack>
+ <one-modal id="usage-info" variant="default" data-title="Unendlich nachbuchen">
+  <one-text id="usage-free">Sobald du weniger als 1 GB übrig hast, kannst du kostenlos ein weiteres GB nachbuchen. Ganz ohne weitere Kosten und so oft du willst.</one-text>
+ </one-modal>
+</one-panel>
+<one-panel id="other-panel"></one-panel>
+<script>
+for(const [name,template] of [
+ ['one-panel','<div><slot></slot></div>'],
+ ['one-stack','<div><slot></slot></div>'],
+ ['one-button','<button role="button"><span><slot></slot></span></button>'],
+ ['one-heading','<h3><slot></slot></h3>'],
+ ['one-text','<style>:host {display:contents}</style><span><slot></slot></span>'],
+ ['one-usage-meter','<div><slot></slot><div><slot name="action"></slot></div></div>'],
+ ['one-modal','<div hidden><div role="dialog" aria-labelledby="modal-title-17"><h2 id="modal-title-17"></h2><slot></slot></div></div>']
+]){
+ customElements.define(name,class extends HTMLElement {
+  connectedCallback(){
+   if(!this.shadowRoot)this.attachShadow({mode:'open'}).innerHTML=this.getAttribute('level')==='2' ? '<h2><slot></slot></h2>' : template;
+   if(name==='one-modal') this.shadowRoot.querySelector('h2').textContent=this.dataset.title||'';
+  }
+ });
+}
+window.usageClicks=0;
+document.getElementById('usage-topup').shadowRoot.querySelector('button').onclick=()=>window.usageClicks++;
+</script>"""
+
+with sync_playwright() as pw:
+    engine = os.environ.get("TEST_BROWSER", "chromium")
+    options = {"executable_path": os.environ["TEST_BROWSER_PATH"]} if "TEST_BROWSER_PATH" in os.environ else {}
+    browser=getattr(pw, engine).launch(**options)
+    page=browser.new_page(viewport={"width":390, "height":760})
+    page.route("**/*",lambda route:route.fulfill(content_type="text/html",body=LIVE_LAYOUT) if route.request.url==URL else route.abort())
+    def evaluate_usage(book=False):
+        return page.evaluate("(b)=>{"+SOURCE+";return JSON.parse(run(b));}",book)
+    page.goto(URL)
+    initial=evaluate_usage()
+    assert initial["label"]=="0 GB" and initial["buttonDetected"] and initial["eligible"], initial
+    assert page.evaluate("usageClicks")==0
+    assert evaluate_usage(True)["kind"]=="clicked" and page.evaluate("usageClicks")==1
+    for change in (
+        """document.querySelector('#other-panel').append(document.querySelector('#usage-info'))""",
+        """document.querySelector('#usage-info').shadowRoot.querySelector('h2').textContent='Anderes Angebot'""",
+        """document.querySelector('#usage-free').textContent+=' Preis: 2,99 €'""",
+        """document.querySelector('#usage-topup').setAttribute('disabled','')""",
+        """document.querySelector('#usage-topup').parentElement.append(document.querySelector('#usage-topup').cloneNode(true))""",
+        """document.querySelector('#usage-bonus').textContent='1 GB'""",
+        """document.querySelector('#usage-topup').setAttribute('slot','other')""",
+    ):
+        page.goto(URL)
+        page.evaluate(change)
+        blocked=evaluate_usage(True)
+        assert blocked["kind"]=="notEligible" and page.evaluate("usageClicks")==0, (change,blocked)
+    print("0 GB portal parity: tagged action + closed free dialog matched; unrelated, paid, ambiguous and ineligible variants rejected.")
