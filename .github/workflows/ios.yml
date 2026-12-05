@@ -1,0 +1,44 @@
+name: iPhone Build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Xcode
+        run: xcodebuild -version
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build unsigned iPhone app
+        run: |
+          set -o pipefail
+          xcodebuild -project SimplexAldiTalk.xcodeproj -scheme SimplexAldiTalk -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tee xcodebuild.log
+      - name: Package and verify device IPA
+        run: |
+          APP=build/Build/Products/Release-iphoneos/SimplexAldiTalk.app
+          test -s "$APP/SimplexAldiTalk"
+          test -s "$APP/PortalProbe.js"
+          /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist"
+          mkdir -p package/Payload out
+          cp -R "$APP" package/Payload/
+          (cd package && zip -q -r ../out/Simplex-AldiTalk-Master-unsigned.ipa Payload)
+          unzip -tq out/Simplex-AldiTalk-Master-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Simplex-AldiTalk-Master-iPhone
+          path: out/Simplex-AldiTalk-Master-unsigned.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Xcode-build-log
+          path: xcodebuild.log
+          if-no-files-found: ignore

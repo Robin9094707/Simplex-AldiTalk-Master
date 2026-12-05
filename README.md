@@ -1,2 +1,23 @@
-# Simplex-AldiTalk-Master
-Independent native iOS companion for the ALDI TALK customer portal.
+# Simplex ALDI TALK Master
+
+Unabhängige native iPhone-App ab iOS 26. Kein eigener Server, keine Registrierung bei Simplex, kein Tracking. Nicht mit ALDI TALK verbunden. Die App ändert keinen Tarif und lädt kein Guthaben auf.
+
+## Verwendung
+
+1. Im WLAN **Konto öffnen**. Auf der offiziellen ALDI-TALK-Seite anmelden, bei Bedarf **Angemeldet bleiben** auswählen. Danach das Konto-Fenster schließen und einmal **Prüfen**. WebKit speichert die Sitzung lokal auf dem iPhone; ALDI TALK kann sie jederzeit beenden.
+2. **1 GB gratis nachbuchen** starten und bestätigen. Die App prüft die bekannte 25-GB-Inland-Kachel (Tarif S), sichtbares Inland/EU-Zusatzvolumen, die Ein-Gigabyte-Grenze und den ausdrücklichen Gratis-Hinweis. Sie verwendet nur den offiziellen 1-GB-Knopf. Es gibt keinen automatischen Wiederholungsversuch bei einem unklaren Ergebnis.
+3. In **Kurzbefehle → Apps → Simplex ALDI TALK** gibt es **Datenvolumen prüfen** und **Gratis-Nachbuchung öffnen**. Die App geht in den Vordergrund. Die Nachbuchung bleibt bestätigungspflichtig.
+
+Die Prüf-Webansicht lädt keine Bilder, Medien oder Webfonts. Das spart Daten gegenüber der vollständigen Webansicht, ist aber keine Garantie bei Drosselung. Die Verbindung zu ALDI TALK und eine gültige Sitzung bleiben erforderlich. Kein öffentlich dokumentierter direkter Buchungs-Endpunkt wurde verifiziert; das Projekt imitiert keine privaten API-Aufrufe und exportiert kein Sitzungstoken. Kein garantierter Fünf-Minuten-Takt: iOS bestimmt selbst, wann Hintergrundaufgaben ausgeführt werden. Diese App bucht nicht unbeaufsichtigt im Hintergrund.
+
+## Datenschutz
+
+Nur das Restvolumen, sein Prüfzeitpunkt und ein Sperrvermerk für unbestätigte Buchungen werden in den App-Einstellungen gespeichert. Benutzername, Passwort, SMS-Code und Sitzungscookies werden nicht in Swift ausgelesen, nicht geloggt und nicht übertragen. Die App beschränkt die Portalnavigation auf die offiziellen HTTPS-Hosts und zeigt keine Kontodaten im Repository. Unter **Hilfe → Lokale Sitzung löschen** kannst du Browserdaten und die letzte Anzeige löschen. Ein unbestätigter Buchungsstatus bleibt dabei bis zur manuellen Prüfung gesperrt.
+
+## Build und Installation
+
+- GitHub Actions **iPhone Build** erzeugt ein **unsigniertes Geräte-IPA** als Artefakt. Vor der Installation muss es mit deiner eigenen Signatur eingerichtet werden; der Build ist kein App-Store-Release.
+- Lokal auf dem Mac: Xcode 26 oder neuer und XcodeGen installieren, im Repo `xcodegen generate` ausführen und das Projekt öffnen. Für ein Gerät in Xcode dein eigenes Team und gegebenenfalls eine eigene Bundle-ID wählen.
+- Vor der ersten echten Buchung Konto und Anzeige mit **Prüfen** testen. Die Testdaten basieren auf einer nachgebauten Portaloberfläche und enthalten kein echtes Konto.
+
+Quellen: [ALDI TALK Tarif S](https://www.alditalk.de/tarif-s) · [Apple zu Hintergrundaufgaben](https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app) · [Apples WebKit-Datenspeicher](https://developer.apple.com/documentation/webkit/wkwebsitedatastore)

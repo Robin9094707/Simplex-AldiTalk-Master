@@ -1,0 +1,315 @@
+import Foundation
+import Combine
+import WebKit
+import UIKit
+
+struct PortalState: Decodable, Equatable {
+    let kind: String
+    let label: String?
+    let primaryMB: Double?
+    let bonusMB: Double?
+    let eligible: Bool?
+    let free: Bool?
+}
+
+struct VolumeRecord: Codable {
+    let label: String
+    let date: Date
+    let primaryMB: Double
+}
+
+@MainActor
+final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
+    static let start = URL(string: "https://www.alditalk-kundenportal.de/portal/auth/uebersicht/")!
+    private static let portalHosts = ["www.alditalk-kundenportal.de", "alditalk-kundenportal.de"]
+    private static let loginHost = "login.alditalk-kundenbetreuung.de"
+    private static let recordKey = "simplex.volume.v1"
+    private static let pendingKey = "simplex.unconfirmed.v1"
+    private let defaults = UserDefaults.standard
+    private let data = WKWebsiteDataStore.default()
+    private lazy var light = makeWebView()
+    var scanner: WKWebView { light }
+    private(set) lazy var portal = makeWebView()
+    private var prepared = false
+    private var lastLoad: Date?
+    private var HTTPError: Int?
+    private var lightReady = false
+    private var didBlockNavigation = false
+    private let script = Bundle.main.url(forResource: "PortalProbe", withExtension: "js")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+
+    @Published private(set) var record: VolumeRecord?
+    @Published private(set) var pending = false
+    @Published private(set) var working = false
+    @Published private(set) var loginNeeded = false
+    @Published private(set) var verificationNeeded = false
+    @Published private(set) var success = false
+    @Published private(set) var message = "Melde dich zuerst über „Konto öffnen“ bei ALDI TALK an."
+
+    override init() {
+        super.init()
+        pending = defaults.bool(forKey: Self.pendingKey)
+        if let blob = defaults.data(forKey: Self.recordKey) {
+            record = try? JSONDecoder().decode(VolumeRecord.self, from: blob)
+        }
+        if pending { message = "Eine frühere Buchung ist ungeklärt. Prüfe sie zuerst im Portal." }
+        else if record != nil { message = "Letzter gespeicherter Stand. Zum Aktualisieren auf „Prüfen“ tippen." }
+    }
+
+    private func makeWebView() -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = data
+        config.allowsInlineMediaPlayback = false
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = self
+        view.allowsBackForwardNavigationGestures = true
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        return view
+    }
+
+    // Only decorative resources are dropped; the site's authentication, styles
+    // and booking logic are untouched. Full mode never uses these rules.
+    private func prepare() async throws {
+        if prepared { return }
+        let rules = """
+        [
+          {"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}}
+        ]
+        """
+        let compiled: WKContentRuleList = try await withCheckedThrowingContinuation { cont in
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "simplex-lean-v1", encodedContentRuleList: rules) { rule, error in
+                if let rule { cont.resume(returning: rule) }
+                else { cont.resume(throwing: error ?? NSError(domain: "Simplex", code: 1)) }
+            }
+        }
+        light.configuration.userContentController.add(compiled)
+        prepared = true
+    }
+
+    private func isOverview(_ url: URL?) -> Bool {
+        guard let url, url.scheme == "https", Self.portalHosts.contains(url.host ?? "") else { return false }
+        return url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "portal/auth/uebersicht"
+    }
+
+    private func known(_ url: URL) -> Bool {
+        url.scheme == "https" && url.user == nil && url.password == nil &&
+        (url.port == nil || url.port == 443) &&
+        (Self.portalHosts.contains(url.host ?? "") || url.host == Self.loginHost)
+    }
+
+    func openPortal() {
+        // Preserve the challenge page if the provider requested verification.
+        if verificationNeeded, let url = light.url, url.host == Self.loginHost, known(url) {
+            portal.load(URLRequest(url: url))
+        } else if portal.url == nil || !verificationNeeded {
+            portal.load(URLRequest(url: Self.start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 75))
+        }
+    }
+
+    func refresh() async {
+        guard !working else { return }
+        working = true
+        success = false
+        loginNeeded = false
+        verificationNeeded = false
+        message = "Restvolumen wird geprüft …"
+        defer { working = false }
+        do {
+            let state = try await requestState(fresh: true)
+            apply(state)
+            if pending, let baseline = defaults.object(forKey: Self.pendingKey + ".base") as? Double,
+               state.kind == "ready", let amount = state.primaryMB, amount >= baseline + 768 {
+                markConfirmed()
+                success = true
+                message = "Nachbuchung bestätigt. Jetzt \(state.label ?? "mehr Datenvolumen") im Inland."
+            } else if pending && state.kind == "ready" {
+                message = "Frühere Buchung ungeklärt. Bitte zuerst die Buchungsübersicht prüfen."
+            }
+        } catch { failure() }
+    }
+
+    func buy() async {
+        guard !working, !pending else { return }
+        working = true
+        success = false
+        loginNeeded = false
+        verificationNeeded = false
+        message = "Prüfe, ob die kostenlose Nachbuchung verfügbar ist …"
+        defer { working = false }
+        do {
+            let state = try await requestState(fresh: false)
+            apply(state)
+            guard state.kind == "ready", state.free == true, state.eligible == true else { return }
+            guard let baseline = state.primaryMB, baseline.isFinite else { return }
+            guard UIApplication.shared.applicationState == .active else {
+                message = "Öffne die App, um die kostenlose Nachbuchung zu bestätigen."
+                return
+            }
+
+            // Preserve uncertainty across app exits or interruptions. No automatic replay.
+            pending = true
+            defaults.set(baseline, forKey: Self.pendingKey + ".base")
+            defaults.set(true, forKey: Self.pendingKey)
+            let clicked = try await probe(book: true)
+            if clicked.kind != "clicked" {
+                markConfirmed() // The injected script explicitly returned without a click.
+                apply(clicked)
+                return
+            }
+            let point = clicked.primaryMB ?? baseline
+            defaults.set(point, forKey: Self.pendingKey + ".base")
+            message = "Warte auf die Bestätigung von ALDI TALK …"
+            for _ in 0..<18 {
+                try await Task.sleep(for: .milliseconds(500))
+                if let status = terminalState() { apply(status); break }
+                let after = try await probe(book: false)
+                if after.kind == "verification" || after.kind == "blocked" {
+                    apply(after); return
+                }
+                if after.kind == "ready", let amount = after.primaryMB, amount >= point + 768 {
+                    save(after)
+                    markConfirmed()
+                    success = true
+                    message = "1 GB gratis nachgebucht. Jetzt \(after.label ?? "mehr Datenvolumen") im Inland."
+                    return
+                }
+            }
+            if !loginNeeded { message = "Buchung nicht sicher bestätigt. Prüfe im Portal; ich versuche sie nicht erneut." }
+        } catch { failure() }
+    }
+
+    private func empty(_ kind: String) -> PortalState {
+        PortalState(kind: kind, label: nil, primaryMB: nil, bonusMB: nil, eligible: nil, free: nil)
+    }
+
+    private func terminalState() -> PortalState? {
+        if HTTPError != nil || didBlockNavigation { return empty("blocked") }
+        if lightReady, light.url?.host == Self.loginHost { return empty("login") }
+        return nil
+    }
+
+    private func requestState(fresh: Bool) async throws -> PortalState {
+        try await prepare()
+        let age = lastLoad.map { Date().timeIntervalSince($0) } ?? .infinity
+        if fresh || age > 30 || !isOverview(light.url) {
+            HTTPError = nil
+            didBlockNavigation = false
+            lightReady = false
+            light.load(URLRequest(url: Self.start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 75))
+            lastLoad = Date()
+        }
+        // At throttled speeds, let first-party WebKit finish; no repeated reloads.
+        for _ in 0..<100 {
+            try Task.checkCancellation()
+            if let state = terminalState() { return state }
+            if lightReady && isOverview(light.url) && !light.isLoading {
+                let state = try await probe(book: false)
+                if state.kind != "loading" && (state.kind != "unsupported" || lastLoad.map({ Date().timeIntervalSince($0) > 10 }) == true) { return state }
+            }
+            try await Task.sleep(for: .milliseconds(650))
+        }
+        return empty("slow")
+    }
+
+    private func probe(book: Bool) async throws -> PortalState {
+        guard isOverview(light.url), let script else { return empty("wrongPage") }
+        let result = try await light.callAsyncJavaScript(script + "\nreturn run(shouldBook);", arguments: ["shouldBook": book], in: nil, contentWorld: .defaultClient)
+        guard let raw = result as? String else { return empty("unsupported") }
+        return try JSONDecoder().decode(PortalState.self, from: Data(raw.utf8))
+    }
+
+    private func apply(_ state: PortalState) {
+        switch state.kind {
+        case "ready", "notEligible":
+            save(state)
+            if state.eligible == true {
+                message = "Unter 1 GB. Kostenlose Nachbuchung laut Portal verfügbar."
+            } else if let amount = state.primaryMB, amount + (state.bonusMB ?? 0) >= 1024 {
+                message = "Noch mindestens 1 GB für das Inland. Es wurde nichts gebucht."
+            } else {
+                message = "Das Portal bietet hier keine eindeutig kostenlose Nachbuchung an."
+            }
+        case "login":
+            loginNeeded = true
+            message = "Die Sitzung ist abgelaufen. Öffne das Konto und melde dich erneut an."
+        case "verification":
+            verificationNeeded = true
+            message = "ALDI TALK verlangt eine Prüfung. Öffne das Konto; die App gibt keinen SMS-Code ein."
+        case "blocked":
+            message = "Das Portal hat den Zugriff verweigert oder begrenzt. Es erfolgt kein weiterer Versuch."
+        case "slow":
+            message = "Das Portal antwortet zu langsam. Es wurde nichts ausgelöst."
+        default:
+            message = "Die bekannte Inland-Kachel ist nicht eindeutig verfügbar. Es wurde nichts gebucht."
+        }
+    }
+
+    private func save(_ state: PortalState) {
+        guard let label = state.label, let amount = state.primaryMB, amount.isFinite, amount >= 0 else { return }
+        let value = VolumeRecord(label: label, date: Date(), primaryMB: amount)
+        record = value
+        if let blob = try? JSONEncoder().encode(value) { defaults.set(blob, forKey: Self.recordKey) }
+    }
+
+    private func markConfirmed() {
+        pending = false
+        defaults.removeObject(forKey: Self.pendingKey)
+        defaults.removeObject(forKey: Self.pendingKey + ".base")
+    }
+
+    func clearPendingAfterReview() {
+        guard !working else { return }
+        markConfirmed()
+        message = "Sperre zurückgesetzt. Es wurde nichts gebucht."
+    }
+
+    func eraseLocalSession() async {
+        guard !working else { return }
+        working = true
+        light.stopLoading()
+        portal.stopLoading()
+        await data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        _ = light.loadHTMLString("", baseURL: nil)
+        _ = portal.loadHTMLString("", baseURL: nil)
+        defaults.removeObject(forKey: Self.recordKey)
+        record = nil
+        lastLoad = nil
+        loginNeeded = true
+        verificationNeeded = false
+        success = false
+        message = "Die lokale Sitzung wurde gelöscht."
+        working = false
+    }
+
+    private func failure() {
+        message = pending ? "Buchungsstatus offen. Bitte im Portal prüfen; kein erneuter Klick."
+            : "Kein sicherer Zugriff auf die ALDI-TALK-Übersicht. Es wurde nichts gebucht."
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let target = action.request.url else { decisionHandler(.cancel); return }
+        if action.targetFrame?.isMainFrame == false {
+            decisionHandler(webView === portal && target.scheme == "https" ? .allow : .cancel)
+            return
+        }
+        guard action.targetFrame != nil || known(target) else { decisionHandler(.cancel); return }
+        if target.absoluteString == "about:blank" || known(target) {
+            decisionHandler(.allow)
+        } else {
+            if webView === light { didBlockNavigation = true }
+            decisionHandler(.cancel)
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if webView === light, response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
+            HTTPError = http.statusCode
+            decisionHandler(.cancel)
+        } else { decisionHandler(.allow) }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if webView === light { lightReady = true }
+    }
+}

@@ -1,0 +1,81 @@
+// Runs in an isolated WebKit world, only on the provider's overview.
+// Reads the rendered page; never reads storage, credentials, or request internals.
+const run = (book) => {
+  const valid = location.protocol === "https:" &&
+    ["www.alditalk-kundenportal.de","alditalk-kundenportal.de"].includes(location.hostname) &&
+    /^\/portal\/auth\/uebersicht\/?$/.test(location.pathname);
+  const out = (kind, extra={}) => JSON.stringify({kind,...extra});
+  if (!valid) return out("wrongPage");
+  const clean = s => (s || "").replace(/\s+/g," ").trim();
+  const walk = (root) => {
+    const list = [];
+    const go = n => {
+      if (!n) return;
+      if (n.nodeType === 1) list.push(n);
+      const children = n.localName === "slot" && n.assignedElements({flatten:true}).length
+        ? n.assignedElements({flatten:true}) : (n.shadowRoot || n).children || [];
+      for (const child of children) go(child);
+    };
+    go(root);
+    return list;
+  };
+  const display = e => {
+    if (!e.getClientRects().length || getComputedStyle(e).visibility !== "visible") return false;
+    for (let n=e;n;) {
+      if (n.hidden || n.getAttribute("aria-hidden") === "true" || getComputedStyle(n).display === "none") return false;
+      n=n.assignedSlot || n.parentElement || n.getRootNode()?.host;
+    }
+    return true;
+  };
+  const t = e => {
+    if (e.localName === "slot") return clean(e.assignedNodes({flatten:true}).map(n=>n.textContent).join(" "));
+    const slotted = Array.from(e.querySelectorAll("slot")).map(slot =>
+      slot.assignedNodes({flatten:true}).map(n=>n.textContent).join(" ")).join(" ");
+    return clean(e.getAttribute("aria-label") || e.innerText || slotted || e.textContent);
+  };
+  const all=walk(document.body).filter(display);
+  const words = all.filter(e => (e.children.length === 0 || e.localName === "slot") && t(e).length < 330).map(t);
+  if (words.some(s=>/SMS[- ]?Code|Bestätigungscode|Sicherheitscode|Verifizierungscode|per SMS gesendet|Verify you are human|Bestätige, dass du (ein Mensch|kein Roboter) bist/i.test(s))) return out("verification");
+  if (words.some(s=>/^(?:Zugriff verweigert|Zu viele Anfragen|Service nicht verfügbar|Service unavailable|Access denied|Too many requests)[.!]?$/i.test(s))) return out("blocked");
+  if (!words.some(s=>s === "Verbrauchsübersicht")) return out("loading");
+  const buttons = list => list.filter(e=>e.localName === "button" || (e.getAttribute("role") === "button" && !e.shadowRoot));
+  const groups = all.filter(e=>/^Element \d+ von \d+$/.test(clean(e.getAttribute("aria-label"))));
+  const amount = (s) => {
+    const m=/^([\d]+(?:[.,][\d]+)?)\s*(MB|GB)$/i.exec(s);
+    return m ? Number(m[1].replace(",","."))*(m[2].toUpperCase()==="GB"?1024:1) : NaN;
+  };
+  const state=[];
+  for(const g of groups){
+    const elems=walk(g).filter(display), bs=buttons(elems);
+    const labels=bs.map(t), leaf=elems.filter(e=>e.children.length===0||e.localName==="slot").map(t);
+    const has=(label)=>labels.includes(label)||leaf.includes(label);
+    const locale=has("Inland")?"domestic":has("Inland & EU")?"bonus":"other";
+    if(locale==="other") continue;
+    const heads=elems.filter(e=>/^(h[1-6])$/.test(e.localName)||e.getAttribute("role")==="heading");
+    const levels=[...new Set(heads.map(t).filter(s=>Number.isFinite(amount(s))))];
+    const totals=[...new Set(leaf.map(s=>/^von ([\d]+(?:[.,][\d]+)?\s*(MB|GB))$/i.exec(s)?.[1]).filter(Boolean))];
+    if(levels.length!==1||totals.length!==1) continue;
+    const shown=amount(levels[0]);
+    const total=amount(totals[0]);
+    const progress=elems.find(e=>e.getAttribute("role")==="progressbar");
+    const pctText=progress?.getAttribute("aria-label") || "";
+    const m=pctText.match(/^([\d.]+)%$/);
+    const refined=m ? total*Number(m[1])/100 : shown;
+    if(!Number.isFinite(refined)||refined<0||refined>total||Math.abs(shown-refined)>65) continue;
+    const atOneWithoutPrecision=!m && shown===1024;
+    const controls=bs.filter(e=>t(e)==="1 GB"||clean(e.textContent)==="1 GB");
+    state.push({locale,total,remaining:refined,display:levels[0],controls,atOneWithoutPrecision});
+  }
+  const main=state.filter(s=>s.locale==="domestic" && s.total===25*1024);
+  if(main.length!==1) return out("unsupported");
+  const base=main[0];
+  const bonus=state.filter(s=>s.locale==="bonus").reduce((n,s)=>n+s.remaining,0);
+  const free=words.some(s=>/Sobald du weniger als 1 GB übrig hast, kannst du kostenlos ein weiteres GB nachbuchen\./i.test(s));
+  const b=base.controls[0], enabled=base.controls.length===1 && !b.disabled && b.getAttribute("aria-disabled")!=="true";
+  const data={label:base.display,primaryMB:base.remaining,bonusMB:bonus,eligible:free&&enabled&&!base.atOneWithoutPrecision&&base.remaining+bonus<1024,free};
+  if(!book) return out("ready",data);
+  // Only after a native foreground confirmation and a second atomic UI check.
+  if(!data.eligible) return out("notEligible",data);
+  b.click();
+  return out("clicked",data);
+};
