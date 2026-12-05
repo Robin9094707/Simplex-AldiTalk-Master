@@ -121,7 +121,11 @@ const run = (book, authOnly = false) => {
     return dialogs.length===1;
   };
   const localPaid = paid(clean(host?.textContent)) || paid(clean(meter?.textContent));
-  const free=!localPaid && (words.some(s=>freeTerms.test(s)) || boundFreeDialog());
+  // Text gathered from a generic slot may include siblings in a closed,
+  // unrelated dialog. In the actual portal require the panel-bound proof.
+  const visibleFree=all.some(e=>e.localName!=="slot" && e.children.length===0 &&
+    !ancestor(e,n=>n.localName==="one-modal") && freeTerms.test(t(e)) && !paid(t(e)));
+  const free=!localPaid && (meter ? boundFreeDialog() : visibleFree);
   const data={label:base.display,primaryMB:base.remaining,bonusMB:bonus,
     buttonDetected:base.controls.length===1,eligible:free&&enabled&&!base.atOneWithoutPrecision&&base.remaining+bonus<1024,free};
   if(!book || authOnly) return out("ready",data);
