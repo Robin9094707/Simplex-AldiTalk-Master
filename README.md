@@ -2,6 +2,10 @@
 
 Unabhängige native iPhone-App ab iOS 26. Kein eigener Server, keine Registrierung bei Simplex, kein Tracking. Nicht mit ALDI TALK verbunden. Die App ändert keinen Tarif und lädt kein Guthaben auf.
 
+## Version 1.0.2
+
+Erkennt die sichtbaren Beschriftungen der Datenkacheln und das Abmelden-Menü auch in den verschachtelten Web-Komponenten des Kundenportals. Der Fix wurde anhand der tatsächlich angemeldeten Portalübersicht überprüft. Es wurden keine Sitzungsschlüssel ausgelesen.
+
 ## Verwendung
 
 1. Im WLAN **Konto öffnen**. Auf der offiziellen ALDI-TALK-Seite anmelden, bei Bedarf **Angemeldet bleiben** auswählen. Nach bestätigter Anmeldung schließt sich das Fenster automatisch. Prüfen und Nachbuchen verwenden dieselbe WebKit-Ansicht und Sitzung. WebKit speichert die Sitzungsdaten nach den Regeln von ALDI TALK lokal auf dem iPhone; ALDI TALK kann die Sitzung jederzeit beenden.

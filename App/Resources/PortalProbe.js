@@ -12,9 +12,10 @@ const run = (book, authOnly = false) => {
   if (!document.body) return out("loading");
   const clean = s => (s || "").replace(/\s+/g," ").trim();
   const walk = (root) => {
-    const list = [];
+    const list = [], visited = new Set();
     const go = n => {
-      if (!n) return;
+      if (!n || visited.has(n)) return;
+      visited.add(n);
       if (n.nodeType === 1) list.push(n);
       const children = n.localName === "slot" && n.assignedElements({flatten:true}).length
         ? n.assignedElements({flatten:true}) : (n.shadowRoot || n).children || [];
@@ -24,18 +25,25 @@ const run = (book, authOnly = false) => {
     return list;
   };
   const display = e => {
-    if (!e.getClientRects().length || getComputedStyle(e).visibility !== "visible") return false;
+    const style = getComputedStyle(e);
+    // Custom text elements can paint their projected children without a box.
+    if (style.visibility !== "visible" || (!e.getClientRects().length && style.display !== "contents")) return false;
     for (let n=e;n;) {
-      if (n.hidden || n.getAttribute("aria-hidden") === "true" || getComputedStyle(n).display === "none") return false;
+      if (n.hidden || n.inert || n.getAttribute("aria-hidden") === "true" || getComputedStyle(n).display === "none") return false;
       n=n.assignedSlot || n.parentElement || n.getRootNode()?.host;
     }
     return true;
   };
+  const component = e => e.getRootNode()?.host;
   const t = e => {
-    if (e.localName === "slot") return clean(e.assignedNodes({flatten:true}).map(n=>n.textContent).join(" "));
-    const slotted = Array.from(e.querySelectorAll("slot")).map(slot =>
-      slot.assignedNodes({flatten:true}).map(n=>n.textContent).join(" ")).join(" ");
-    return clean(e.getAttribute("aria-label") || e.innerText || slotted || e.textContent);
+    const host = component(e);
+    // The provider's native button and heading can consist entirely of slots.
+    // Only use the label of their own known component, not a surrounding card.
+    const projected = ["one-button","one-heading"].includes(host?.localName) ? host.textContent : "";
+    const slotText = slot => slot.assignedNodes({flatten:true}).map(n=>n.textContent).join(" ");
+    const slotted = e.localName === "slot" ? slotText(e)
+      : Array.from(e.querySelectorAll("slot")).map(slotText).join(" ");
+    return [e.getAttribute("aria-label"), e.innerText, slotted, e.textContent, projected].map(clean).find(Boolean) || "";
   };
   const all=walk(document.body).filter(display);
   const words = all.filter(e => (e.children.length === 0 || e.localName === "slot") && t(e).length < 330).map(t);
@@ -82,7 +90,9 @@ const run = (book, authOnly = false) => {
   const base=main[0];
   const bonus=state.filter(s=>s.locale==="bonus").reduce((n,s)=>n+s.remaining,0);
   const free=words.some(s=>/Sobald du weniger als 1 GB übrig hast, kannst du kostenlos ein weiteres GB nachbuchen\./i.test(s));
-  const b=base.controls[0], enabled=base.controls.length===1 && !b.disabled && b.getAttribute("aria-disabled")!=="true";
+  const b=base.controls[0], host=b && component(b);
+  const enabled=base.controls.length===1 && !b.disabled && b.getAttribute("aria-disabled")!=="true" &&
+    !(host?.localName === "one-button" && (host.hasAttribute("disabled") || host.getAttribute("aria-disabled")==="true"));
   const data={label:base.display,primaryMB:base.remaining,bonusMB:bonus,eligible:free&&enabled&&!base.atOneWithoutPrecision&&base.remaining+bonus<1024,free};
   if(!book || authOnly) return out("ready",data);
   // Only after a native foreground confirmation and a second atomic UI check.

@@ -107,3 +107,57 @@ with sync_playwright() as pw:
     page.goto(unrelated)
     assert auth_probe()=="wrongPage" and evaluate(True)["kind"]=="wrongPage"
     print("Login fixture: callback, positive auth, HttpOnly cookie, local logout/re-login, SMS and origin guards passed.")
+
+# The provider's actual component pattern: projected text, boxless one-text
+# and native controls with empty light-DOM text in their own shadow trees.
+PROJECTED = """<!doctype html><meta charset="utf-8">
+<one-button>Abmelden</one-button>
+<one-heading level="2">Verbrauchsübersicht</one-heading>
+<section role="group" aria-label="Element 1 von 2">
+ <div role="progressbar" aria-label="2.03125%" style="height:5px"></div>
+ <one-heading id="projected-remaining">520 MB</one-heading><one-text>von 25 GB</one-text>
+ <one-button>Inland</one-button><one-button id="projected-buy"><one-text>1 GB</one-text></one-button>
+</section>
+<section role="group" aria-label="Element 2 von 2">
+ <one-heading>0 GB</one-heading><one-text>von 1 GB</one-text><one-button>Inland &amp; EU</one-button>
+</section>
+<one-text id="projected-free">Sobald du weniger als 1 GB übrig hast, kannst du kostenlos ein weiteres GB nachbuchen.</one-text>
+<script>
+for(const [name,template] of [
+ ['one-button','<button role="button"><span><slot></slot></span></button>'],
+ ['one-heading','<h3><slot></slot></h3>'],
+ ['one-text','<style>:host { display: contents }</style><span><slot></slot></span>']
+]){
+ customElements.define(name,class extends HTMLElement {
+  connectedCallback(){
+   this.attachShadow({mode:'open'}).innerHTML=this.getAttribute('level')==='2' ? '<h2><slot></slot></h2>' : template;
+  }
+ });
+}
+window.projectedClicks=0;
+document.getElementById('projected-buy').shadowRoot.querySelector('button').onclick=()=>window.projectedClicks++;
+</script>"""
+
+with sync_playwright() as pw:
+    engine = os.environ.get("TEST_BROWSER", "chromium")
+    options = {"executable_path": os.environ["TEST_BROWSER_PATH"]} if "TEST_BROWSER_PATH" in os.environ else {}
+    browser=getattr(pw, engine).launch(**options)
+    page=browser.new_page(viewport={"width":390, "height":760})
+    page.route("**/*",lambda route:route.fulfill(content_type="text/html",body=PROJECTED) if route.request.url in [URL,callback] else route.abort())
+    def evaluate_projected(book=False, auth=False):
+        return page.evaluate("([b,a])=>{"+SOURCE+";return JSON.parse(run(b,a));}",[book,auth])
+    page.goto(callback)
+    assert evaluate_projected(auth=True)["kind"]=="signedIn"
+    assert evaluate_projected(book=True)["kind"]=="wrongPage"
+    page.goto(URL)
+    initial = evaluate_projected(auth=True)
+    assert (initial["kind"], initial["label"], initial["eligible"])==("ready","520 MB",True), initial
+    assert page.evaluate("projectedClicks")==0
+    page.locator("#projected-free").evaluate("(e)=>e.setAttribute('aria-hidden','true')")
+    assert evaluate_projected(book=True)["kind"]=="notEligible" and page.evaluate("projectedClicks")==0
+    page.locator("#projected-free").evaluate("(e)=>e.removeAttribute('aria-hidden')")
+    page.locator("#projected-buy").evaluate("(e)=>e.setAttribute('disabled','')")
+    assert evaluate_projected(book=True)["kind"]=="notEligible" and page.evaluate("projectedClicks")==0
+    page.locator("#projected-buy").evaluate("(e)=>e.removeAttribute('disabled')")
+    assert evaluate_projected(book=True)["kind"]=="clicked" and page.evaluate("projectedClicks")==1
+    print("Projected mobile labels: login, volume, hidden price, disabled control, one verified free click passed.")
