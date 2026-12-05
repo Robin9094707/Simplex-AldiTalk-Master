@@ -70,7 +70,7 @@ with sync_playwright() as pw:
         if url == URL:
             if "sample_session=active" in route.request.all_headers().get("cookie", ""):
                 return route.fulfill(content_type="text/html", body=HTML)
-            return route.fulfill(status=302, headers={"Location":login})
+            return route.fulfill(content_type="text/html", body=f'<script>location.replace("{login}")</script>')
         if url == login:
             page_html = '<form action="'+callback+'"><input autocomplete="username"><input type="password" autocomplete="current-password"><button>Anmelden</button></form>'
             return route.fulfill(content_type="text/html", body=page_html)
