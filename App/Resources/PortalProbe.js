@@ -1,11 +1,15 @@
 // Runs in an isolated WebKit world, only on the provider's overview.
 // Reads the rendered page; never reads storage, credentials, or request internals.
-const run = (book) => {
-  const valid = location.protocol === "https:" &&
-    ["www.alditalk-kundenportal.de","alditalk-kundenportal.de"].includes(location.hostname) &&
-    /^\/portal\/auth\/uebersicht\/?$/.test(location.pathname);
+const run = (book, authOnly = false) => {
+  const trusted = location.protocol === "https:" && (!location.port || location.port === "443");
+  const portal = trusted && ["www.alditalk-kundenportal.de","alditalk-kundenportal.de"].includes(location.hostname);
+  const signin = trusted && location.hostname === "login.alditalk-kundenbetreuung.de";
+  const overview = portal && /^\/portal\/auth\/uebersicht\/?$/.test(location.pathname);
+  const authPage = portal && /^\/logged-in-home-page\/?$/.test(location.pathname);
   const out = (kind, extra={}) => JSON.stringify({kind,...extra});
-  if (!valid) return out("wrongPage");
+  if (!portal && !signin) return out("wrongPage");
+  if (book && (!overview || authOnly)) return out("wrongPage");
+  if (!document.body) return out("loading");
   const clean = s => (s || "").replace(/\s+/g," ").trim();
   const walk = (root) => {
     const list = [];
@@ -37,7 +41,14 @@ const run = (book) => {
   const words = all.filter(e => (e.children.length === 0 || e.localName === "slot") && t(e).length < 330).map(t);
   if (words.some(s=>/SMS[- ]?Code|Bestätigungscode|Sicherheitscode|Verifizierungscode|per SMS gesendet|Verify you are human|Bestätige, dass du (ein Mensch|kein Roboter) bist/i.test(s))) return out("verification");
   if (words.some(s=>/^(?:Zugriff verweigert|Zu viele Anfragen|Service nicht verfügbar|Service unavailable|Access denied|Too many requests)[.!]?$/i.test(s))) return out("blocked");
-  if (!words.some(s=>s === "Verbrauchsübersicht")) return out("loading");
+  // Neither the identity-provider host nor a callback URL is a login result.
+  // Wait for a real password form, challenge, or signed-in portal content.
+  if (all.some(e=>e.localName === "input" && e.autocomplete === "one-time-code")) return out("verification");
+  if (all.some(e=>e.localName === "input" && (e.type === "password" || e.autocomplete === "current-password"))) return out("login");
+  const signedIn = () => authOnly && (overview || authPage) && all.some(e =>
+    (e.localName === "a" || e.localName === "button" || ["button","link"].includes(e.getAttribute("role"))) &&
+    /^(?:Abmelden|Ausloggen|Logout)$/.test(t(e)));
+  if (!overview || !words.some(s=>s === "Verbrauchsübersicht")) return out(signedIn() ? "signedIn" : "loading");
   const buttons = list => list.filter(e=>e.localName === "button" || (e.getAttribute("role") === "button" && !e.shadowRoot));
   const groups = all.filter(e=>/^Element \d+ von \d+$/.test(clean(e.getAttribute("aria-label"))));
   const amount = (s) => {
@@ -67,13 +78,13 @@ const run = (book) => {
     state.push({locale,total,remaining:refined,display:levels[0],controls,atOneWithoutPrecision});
   }
   const main=state.filter(s=>s.locale==="domestic" && s.total===25*1024);
-  if(main.length!==1) return out("unsupported");
+  if(main.length!==1) return out(signedIn() ? "signedIn" : "unsupported");
   const base=main[0];
   const bonus=state.filter(s=>s.locale==="bonus").reduce((n,s)=>n+s.remaining,0);
   const free=words.some(s=>/Sobald du weniger als 1 GB übrig hast, kannst du kostenlos ein weiteres GB nachbuchen\./i.test(s));
   const b=base.controls[0], enabled=base.controls.length===1 && !b.disabled && b.getAttribute("aria-disabled")!=="true";
   const data={label:base.display,primaryMB:base.remaining,bonusMB:bonus,eligible:free&&enabled&&!base.atOneWithoutPrecision&&base.remaining+bonus<1024,free};
-  if(!book) return out("ready",data);
+  if(!book || authOnly) return out("ready",data);
   // Only after a native foreground confirmation and a second atomic UI check.
   if(!data.eligible) return out("notEligible",data);
   b.click();

@@ -73,7 +73,6 @@ struct Dashboard: View {
     @StateObject private var model = PortalEngine()
     @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showPortal = false
     @State private var showInfo = false
     @State private var askBook = false
     @State private var askClear = false
@@ -113,12 +112,40 @@ struct Dashboard: View {
                 }
             }
         }
+        .accessibilityHidden(model.portalPresented)
         .overlay(alignment: .topLeading) {
-            PortalDisplay(webView: model.scanner)
-                .frame(width: 390, height: 760)
-                .opacity(0.001)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            GeometryReader { geometry in
+                VStack(spacing: 0) {
+                    if model.portalPresented {
+                        HStack {
+                            Text("Mein ALDI TALK").font(.headline)
+                            Spacer()
+                            Button("Schließen") { model.closePortal() }
+                                .buttonStyle(.glass)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        Text(model.portalMessage)
+                            .font(.footnote)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 8)
+                    }
+                    // Keep the same UIView identity when the login UI disappears.
+                    PortalDisplay(webView: model.portal)
+                        .frame(width: model.portalPresented ? geometry.size.width : 390,
+                               height: model.portalPresented ? nil : 760)
+                }
+                .frame(width: model.portalPresented ? geometry.size.width : nil,
+                       height: model.portalPresented ? geometry.size.height : nil)
+                .background {
+                    if model.portalPresented { Color(uiColor: .systemBackground).ignoresSafeArea() }
+                }
+                .opacity(model.portalPresented ? 1 : 0.001)
+                .allowsHitTesting(model.portalPresented)
+                .accessibilityHidden(!model.portalPresented)
+            }
+            .allowsHitTesting(model.portalPresented)
         }
         .preferredColorScheme(.dark)
         .tint(teal)
@@ -129,17 +156,8 @@ struct Dashboard: View {
         .onChange(of: scene) { _, value in
             if value == .active { handleShortcut() }
         }
-        .sheet(isPresented: $showPortal) {
-            NavigationStack {
-                PortalDisplay(webView: model.portal)
-                    .navigationTitle("Mein ALDI TALK")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Fertig") { showPortal = false }
-                        }
-                    }
-            }
+        .onChange(of: model.portalPresented) { _, isOpen in
+            if !isOpen && scene == .active { handleShortcut() }
         }
         .sheet(isPresented: $showInfo) { infoSheet }
         .confirmationDialog("1 GB gratis nachbuchen?", isPresented: $askBook, titleVisibility: .visible) {
@@ -237,7 +255,7 @@ struct Dashboard: View {
     }
 
     private var portalButton: some View {
-        Button { model.openPortal(); showPortal = true } label: {
+        Button { model.openPortal() } label: {
             Label("Konto öffnen", systemImage: "person.crop.circle")
                 .frame(maxWidth: .infinity, minHeight: 34)
         }
@@ -277,7 +295,7 @@ struct Dashboard: View {
         NavigationStack {
             List {
                 Section("Einrichten") {
-                    Text("Öffne „Konto öffnen“ im WLAN, melde dich auf der offiziellen Seite an und aktiviere dort bei Bedarf „Angemeldet bleiben“. Danach einmal „Prüfen“.")
+                    Text("Öffne „Konto öffnen“ im WLAN, melde dich auf der offiziellen Seite an und aktiviere dort bei Bedarf „Angemeldet bleiben“. Nach erkannter Anmeldung schließt sich das Fenster. Danach kannst du prüfen oder nachbuchen.")
                     Text("Im Datensparmodus werden Bilder, Medien und Webfonts des Portals nicht geladen. Ohne funktionierende Internetverbindung ist keine Buchung möglich.")
                 }
                 Section("Kurzbefehle") {
@@ -287,6 +305,11 @@ struct Dashboard: View {
                 }
                 Section("Datenschutz") {
                     Text("Das offizielle Portal speichert seine Sitzung im lokalen WebKit-Speicher. Simplex liest oder exportiert keine Zugangsdaten und verwendet keine Analyse- oder eigenen Server.")
+                    Button("Kundenportal manuell anzeigen") {
+                        showInfo = false
+                        model.openPortal(closeOnSignIn: false)
+                    }
+                    .disabled(model.working)
                     Button("Lokale Sitzung löschen", role: .destructive) {
                         showInfo = false
                         askClear = true
@@ -300,7 +323,7 @@ struct Dashboard: View {
     }
 
     private func handleShortcut() {
-        guard let raw = UserDefaults.standard.string(forKey: ShortcutRequest.key),
+        guard !model.portalPresented, let raw = UserDefaults.standard.string(forKey: ShortcutRequest.key),
               let request = ShortcutRequest(rawValue: raw) else { return }
         UserDefaults.standard.removeObject(forKey: ShortcutRequest.key)
         switch request {

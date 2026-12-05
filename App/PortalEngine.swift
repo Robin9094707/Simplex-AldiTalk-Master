@@ -27,10 +27,15 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
     private static let pendingKey = "simplex.unconfirmed.v1"
     private let defaults = UserDefaults.standard
     private let data = WKWebsiteDataStore.default()
-    private lazy var light = makeWebView()
-    var scanner: WKWebView { light }
+    // Login, status checks and booking run in the same live WebKit page.
+    // The provider owns its session cookies, including HttpOnly cookies.
     private(set) lazy var portal = makeWebView()
-    private var prepared = false
+    private var light: WKWebView { portal }
+    private var resourceRules: WKContentRuleList?
+    private var loginMonitor: Task<Void, Never>?
+    private var closeOnSignIn = true
+    private var navigationEpoch = 0
+    private var activeNavigation: WKNavigation?
     private var lastLoad: Date?
     private var HTTPError: Int?
     private var lightReady = false
@@ -38,6 +43,8 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
     private let script = Bundle.main.url(forResource: "PortalProbe", withExtension: "js")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
+    @Published private(set) var portalPresented = false
+    @Published private(set) var portalMessage = "Melde dich bei ALDI TALK an. Bei Erfolg schließt sich dieses Fenster."
     @Published private(set) var record: VolumeRecord?
     @Published private(set) var pending = false
     @Published private(set) var working = false
@@ -71,7 +78,11 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
     // Only decorative resources are dropped; the site's authentication, styles
     // and booking logic are untouched. Full mode never uses these rules.
     private func prepare() async throws {
-        if prepared { return }
+        if let resourceRules {
+            light.configuration.userContentController.removeAllContentRuleLists()
+            light.configuration.userContentController.add(resourceRules)
+            return
+        }
         let rules = """
         [
           {"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}}
@@ -84,7 +95,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
             }
         }
         light.configuration.userContentController.add(compiled)
-        prepared = true
+        resourceRules = compiled
     }
 
     private func isOverview(_ url: URL?) -> Bool {
@@ -98,17 +109,71 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
         (Self.portalHosts.contains(url.host ?? "") || url.host == Self.loginHost)
     }
 
-    func openPortal() {
-        // Preserve the challenge page if the provider requested verification.
-        if verificationNeeded, let url = light.url, url.host == Self.loginHost, known(url) {
-            portal.load(URLRequest(url: url))
-        } else if portal.url == nil || !verificationNeeded {
-            portal.load(URLRequest(url: Self.start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 75))
+    private func loadOverview() {
+        HTTPError = nil
+        didBlockNavigation = false
+        lightReady = false
+        navigationEpoch += 1
+        activeNavigation = portal.load(URLRequest(url: Self.start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 75))
+    }
+
+    func openPortal(closeOnSignIn: Bool = true) {
+        guard !working, !portalPresented else { return }
+        self.closeOnSignIn = closeOnSignIn
+        // Keep the actual challenge page (including any ephemeral session state).
+        let keepPage = verificationNeeded && portal.url.map(known) == true
+        portal.configuration.userContentController.removeAllContentRuleLists()
+        portalPresented = true
+        portalMessage = keepPage ? "Schließe die erforderliche Prüfung direkt bei ALDI TALK ab."
+            : "Melde dich bei ALDI TALK an. Bei Erfolg schließt sich dieses Fenster."
+        if !keepPage { loadOverview() }
+        loginMonitor?.cancel()
+        loginMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.inspectVisiblePortal()
+                do { try await Task.sleep(for: .milliseconds(650)) }
+                catch { return }
+            }
+        }
+    }
+
+    func closePortal() {
+        loginMonitor?.cancel()
+        loginMonitor = nil
+        portalPresented = false
+    }
+
+    private func inspectVisiblePortal() async {
+        guard portalPresented, lightReady, !portal.isLoading, let before = portal.url else { return }
+        let epoch = navigationEpoch
+        guard let state = try? await probe(book: false, authOnly: true),
+              portalPresented, !Task.isCancelled, epoch == navigationEpoch, portal.url == before else { return }
+        switch state.kind {
+        case "ready", "signedIn":
+            // No token extraction or new request here. The exact WebView that
+            // finished signing in becomes the check/booking WebView.
+            lastLoad = Date()
+            loginNeeded = false
+            verificationNeeded = false
+            success = true
+            save(state)
+            message = pending ? "Angemeldet. Bitte prüfe die frühere Buchung im Portal."
+                : "Erfolgreich angemeldet. Du kannst jetzt prüfen oder gratis nachbuchen."
+            if closeOnSignIn {
+                closePortal()
+            } else {
+                portalMessage = "Bei ALDI TALK angemeldet. Du kannst dein Konto hier ansehen."
+            }
+        case "login":
+            portalMessage = "Melde dich bei ALDI TALK an. Wähle dort bei Bedarf „Angemeldet bleiben“."
+        case "verification":
+            portalMessage = "Schließe die erforderliche Prüfung direkt bei ALDI TALK ab."
+        default: break
         }
     }
 
     func refresh() async {
-        guard !working else { return }
+        guard !working, !portalPresented else { return }
         working = true
         success = false
         loginNeeded = false
@@ -130,7 +195,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func buy() async {
-        guard !working, !pending else { return }
+        guard !working, !pending, !portalPresented else { return }
         working = true
         success = false
         loginNeeded = false
@@ -164,7 +229,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
                 try await Task.sleep(for: .milliseconds(500))
                 if let status = terminalState() { apply(status); break }
                 let after = try await probe(book: false)
-                if after.kind == "verification" || after.kind == "blocked" {
+                if ["login", "verification", "blocked"].contains(after.kind) {
                     apply(after); return
                 }
                 if after.kind == "ready", let amount = after.primaryMB, amount >= point + 768 {
@@ -175,7 +240,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
                     return
                 }
             }
-            if !loginNeeded { message = "Buchung nicht sicher bestätigt. Prüfe im Portal; ich versuche sie nicht erneut." }
+            if !loginNeeded && !verificationNeeded { message = "Buchung nicht sicher bestätigt. Prüfe im Portal; ich versuche sie nicht erneut." }
         } catch { failure() }
     }
 
@@ -185,36 +250,35 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
 
     private func terminalState() -> PortalState? {
         if HTTPError != nil || didBlockNavigation { return empty("blocked") }
-        if lightReady, light.url?.host == Self.loginHost { return empty("login") }
         return nil
     }
 
     private func requestState(fresh: Bool) async throws -> PortalState {
         try await prepare()
         let age = lastLoad.map { Date().timeIntervalSince($0) } ?? .infinity
-        if fresh || age > 30 || !isOverview(light.url) {
-            HTTPError = nil
-            didBlockNavigation = false
-            lightReady = false
-            light.load(URLRequest(url: Self.start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 75))
+        if !isOverview(light.url) || !lightReady || age > (fresh ? 12 : 30) {
+            loadOverview()
             lastLoad = Date()
         }
         // At throttled speeds, let first-party WebKit finish; no repeated reloads.
         for _ in 0..<100 {
             try Task.checkCancellation()
             if let state = terminalState() { return state }
-            if lightReady && isOverview(light.url) && !light.isLoading {
+            if lightReady && !light.isLoading {
                 let state = try await probe(book: false)
-                if state.kind != "loading" && (state.kind != "unsupported" || lastLoad.map({ Date().timeIntervalSince($0) > 10 }) == true) { return state }
+                if ["ready", "login", "verification", "blocked"].contains(state.kind) { return state }
+                if state.kind == "unsupported",
+                   lastLoad.map({ Date().timeIntervalSince($0) > 10 }) == true { return state }
             }
             try await Task.sleep(for: .milliseconds(650))
         }
         return empty("slow")
     }
 
-    private func probe(book: Bool) async throws -> PortalState {
-        guard isOverview(light.url), let script else { return empty("wrongPage") }
-        let result = try await light.callAsyncJavaScript(script + "\nreturn run(shouldBook);", arguments: ["shouldBook": book], in: nil, contentWorld: .defaultClient)
+    private func probe(book: Bool, authOnly: Bool = false) async throws -> PortalState {
+        guard let url = light.url, known(url), let script, !book || isOverview(url) else { return empty("wrongPage") }
+        let result = try await light.callAsyncJavaScript(script + "\nreturn run(shouldBook, detectAuth);",
+            arguments: ["shouldBook": book, "detectAuth": authOnly], in: nil, contentWorld: .defaultClient)
         guard let raw = result as? String else { return empty("unsupported") }
         return try JSONDecoder().decode(PortalState.self, from: Data(raw.utf8))
     }
@@ -223,6 +287,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
         switch state.kind {
         case "ready", "notEligible":
             save(state)
+            lastLoad = Date()
             if state.eligible == true {
                 message = "Unter 1 GB. Kostenlose Nachbuchung laut Portal verfügbar."
             } else if let amount = state.primaryMB, amount + (state.bonusMB ?? 0) >= 1024 {
@@ -232,7 +297,7 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
             }
         case "login":
             loginNeeded = true
-            message = "Die Sitzung ist abgelaufen. Öffne das Konto und melde dich erneut an."
+            message = "ALDI TALK zeigt die Anmeldung. Tippe auf „Konto öffnen“, um dich anzumelden."
         case "verification":
             verificationNeeded = true
             message = "ALDI TALK verlangt eine Prüfung. Öffne das Konto; die App gibt keinen SMS-Code ein."
@@ -267,11 +332,12 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
     func eraseLocalSession() async {
         guard !working else { return }
         working = true
-        light.stopLoading()
+        closePortal()
         portal.stopLoading()
+        navigationEpoch += 1
+        activeNavigation = portal.loadHTMLString("", baseURL: nil)
+        lightReady = false
         await data.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-        _ = light.loadHTMLString("", baseURL: nil)
-        _ = portal.loadHTMLString("", baseURL: nil)
         defaults.removeObject(forKey: Self.recordKey)
         record = nil
         lastLoad = nil
@@ -290,26 +356,39 @@ final class PortalEngine: NSObject, ObservableObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let target = action.request.url else { decisionHandler(.cancel); return }
         if action.targetFrame?.isMainFrame == false {
-            decisionHandler(webView === portal && target.scheme == "https" ? .allow : .cancel)
+            decisionHandler((portalPresented && target.scheme == "https") || known(target) ? .allow : .cancel)
             return
         }
-        guard action.targetFrame != nil || known(target) else { decisionHandler(.cancel); return }
+        if action.targetFrame == nil {
+            decisionHandler(.cancel)
+            if portalPresented && known(target) {
+                activeNavigation = portal.load(action.request)
+            }
+            return
+        }
         if target.absoluteString == "about:blank" || known(target) {
             decisionHandler(.allow)
         } else {
-            if webView === light { didBlockNavigation = true }
+            if !portalPresented { didBlockNavigation = true }
+            else { portalMessage = "Diese externe Seite wird nicht im Anmeldefenster geöffnet." }
             decisionHandler(.cancel)
         }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        if webView === light, response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
+        if !portalPresented, response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
             HTTPError = http.statusCode
             decisionHandler(.cancel)
         } else { decisionHandler(.allow) }
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        activeNavigation = navigation
+        navigationEpoch += 1
+        lightReady = false
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if webView === light { lightReady = true }
+        if let navigation, navigation === activeNavigation { lightReady = true }
     }
 }

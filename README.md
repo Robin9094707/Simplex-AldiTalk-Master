@@ -4,11 +4,11 @@ Unabhängige native iPhone-App ab iOS 26. Kein eigener Server, keine Registrieru
 
 ## Verwendung
 
-1. Im WLAN **Konto öffnen**. Auf der offiziellen ALDI-TALK-Seite anmelden, bei Bedarf **Angemeldet bleiben** auswählen. Danach das Konto-Fenster schließen und einmal **Prüfen**. WebKit speichert die Sitzung lokal auf dem iPhone; ALDI TALK kann sie jederzeit beenden.
+1. Im WLAN **Konto öffnen**. Auf der offiziellen ALDI-TALK-Seite anmelden, bei Bedarf **Angemeldet bleiben** auswählen. Nach bestätigter Anmeldung schließt sich das Fenster automatisch. Prüfen und Nachbuchen verwenden dieselbe WebKit-Ansicht und Sitzung. WebKit speichert die Sitzungsdaten nach den Regeln von ALDI TALK lokal auf dem iPhone; ALDI TALK kann die Sitzung jederzeit beenden.
 2. **1 GB gratis nachbuchen** starten und bestätigen. Die App prüft die bekannte 25-GB-Inland-Kachel (Tarif S), sichtbares Inland/EU-Zusatzvolumen, die Ein-Gigabyte-Grenze und den ausdrücklichen Gratis-Hinweis. Sie verwendet nur den offiziellen 1-GB-Knopf. Es gibt keinen automatischen Wiederholungsversuch bei einem unklaren Ergebnis.
 3. In **Kurzbefehle → Apps → Simplex ALDI TALK** gibt es **Datenvolumen prüfen** und **Gratis-Nachbuchung öffnen**. Die App geht in den Vordergrund. Die Nachbuchung bleibt bestätigungspflichtig.
 
-Die Prüf-Webansicht lädt keine Bilder, Medien oder Webfonts. Das spart Daten gegenüber der vollständigen Webansicht, ist aber keine Garantie bei Drosselung. Die Verbindung zu ALDI TALK und eine gültige Sitzung bleiben erforderlich. Kein öffentlich dokumentierter direkter Buchungs-Endpunkt wurde verifiziert; das Projekt imitiert keine privaten API-Aufrufe und exportiert kein Sitzungstoken. Kein garantierter Fünf-Minuten-Takt: iOS bestimmt selbst, wann Hintergrundaufgaben ausgeführt werden. Diese App bucht nicht unbeaufsichtigt im Hintergrund.
+Der Datensparmodus blockiert Bilder, Medien und Webfonts bei neuen Portalaufrufen. Das spart Daten gegenüber der vollständigen Webansicht, ist aber keine Garantie bei Drosselung. Die Verbindung zu ALDI TALK und eine gültige Sitzung bleiben erforderlich. Kein öffentlich dokumentierter direkter Buchungs-Endpunkt wurde verifiziert; das Projekt imitiert keine privaten API-Aufrufe und exportiert kein Sitzungstoken. Kein garantierter Fünf-Minuten-Takt: iOS bestimmt selbst, wann Hintergrundaufgaben ausgeführt werden. Diese App bucht nicht unbeaufsichtigt im Hintergrund.
 
 ## Datenschutz
 

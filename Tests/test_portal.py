@@ -1,4 +1,5 @@
 """Tests the JavaScript against a local simulated shadow-DOM portal, without network."""
+import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 SOURCE = (Path(__file__).resolve().parents[1] / "App/Resources/PortalProbe.js").read_text()
@@ -28,7 +29,9 @@ customElements.define("simplex-fixture",class extends HTMLElement {
 window.clicks=0;
 </script>'''
 with sync_playwright() as pw:
-    browser=pw.chromium.launch()
+    engine = os.environ.get("TEST_BROWSER", "chromium")
+    options = {"executable_path": os.environ["TEST_BROWSER_PATH"]} if "TEST_BROWSER_PATH" in os.environ else {}
+    browser=getattr(pw, engine).launch(**options)
     page=browser.new_page()
     page.route("**/*", lambda route: route.fulfill(status=200,content_type="text/html",body=HTML) if route.request.url == URL else route.abort())
     def evaluate(book=False):
@@ -54,3 +57,50 @@ with sync_playwright() as pw:
     page.locator("[role=progressbar]").evaluate("(e)=>e.setAttribute('aria-label','4%')")
     assert evaluate(True)["kind"]=="notEligible" and page.evaluate("clicks")==0
     print("Portal fixture: read-only, one booking, confirmation, threshold, SMS and price guard passed.")
+
+    login = "https://login.alditalk-kundenbetreuung.de/signin/XUI/"
+    callback = "https://www.alditalk-kundenportal.de/logged-in-home-page/"
+    unrelated = "https://example.test/portal/auth/uebersicht/"
+    context = browser.new_context()
+    page = context.new_page()
+    def auth_probe(book=False):
+        return page.evaluate("(b) => {"+SOURCE+";return JSON.parse(run(b,true));}",book)["kind"]
+    def auth_route(route):
+        url = route.request.url.split("?", 1)[0]
+        if url == URL:
+            if "sample_session=active" in route.request.all_headers().get("cookie", ""):
+                return route.fulfill(content_type="text/html", body=HTML)
+            return route.fulfill(status=302, headers={"Location":login})
+        if url == login:
+            page_html = '<form action="'+callback+'"><input autocomplete="username"><input type="password" autocomplete="current-password"><button>Anmelden</button></form>'
+            return route.fulfill(content_type="text/html", body=page_html)
+        if url == callback and route.request.is_navigation_request():
+            return route.fulfill(content_type="text/html",headers={
+                "Set-Cookie":"sample_session=active; HttpOnly; Secure; SameSite=Lax; Path=/"
+            }, body='<p id="wait">Weiterleitung …</p>')
+        if url == unrelated:
+            return route.fulfill(content_type="text/html",body=HTML)
+        return route.abort()
+    context.route("**/*",auth_route)
+
+    for _ in range(2):
+        page.goto(URL)
+        page.wait_for_url(login)
+        assert auth_probe()=="login"                       # fresh and after local logout
+        page.locator("button").click()
+        page.wait_for_url(lambda url: url.startswith(callback))
+        assert auth_probe()=="loading"                     # callback alone never closes login
+        assert auth_probe(True)=="wrongPage"                # can't book from callback
+        page.locator("#wait").evaluate("(e)=>e.outerHTML='<button>Abmelden</button>'")
+        assert auth_probe()=="signedIn"                     # positive signed-in signal
+        page.goto(URL)
+        assert auth_probe()=="ready" and auth_probe(True)=="wrongPage"
+        assert page.evaluate("clicks")==0 and "sample_session" not in page.evaluate("document.cookie")
+        assert evaluate(True)["kind"]=="clicked" and page.evaluate("clicks")==1
+        context.clear_cookies()
+    page.goto(login)
+    page.locator("form").evaluate("(e)=>e.innerHTML='<input autocomplete=one-time-code><button>Weiter</button>'")
+    assert auth_probe()=="verification"                    # never close a challenge
+    page.goto(unrelated)
+    assert auth_probe()=="wrongPage" and evaluate(True)["kind"]=="wrongPage"
+    print("Login fixture: callback, positive auth, HttpOnly cookie, local logout/re-login, SMS and origin guards passed.")
