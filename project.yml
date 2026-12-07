@@ -5,8 +5,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: 5.0
-    MARKETING_VERSION: 1.0.4
-    CURRENT_PROJECT_VERSION: 5
+    MARKETING_VERSION: 1.1.0
+    CURRENT_PROJECT_VERSION: 6
     CODE_SIGN_STYLE: Automatic
 targets:
   SimplexAldiTalk:
@@ -18,11 +18,16 @@ targets:
           - Resources
       - path: App/Resources
         buildPhase: resources
+      - path: Shared
+    dependencies:
+      - target: SimplexWidgets
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: eu.simplex.alditalkmaster
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_ENTITLEMENTS: Config/SimplexAldiTalk.entitlements
     info:
       path: Generated/Info.plist
       properties:
@@ -32,3 +37,32 @@ targets:
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        UIBackgroundModes:
+          - fetch
+        BGTaskSchedulerPermittedIdentifiers:
+          - eu.simplex.alditalkmaster.refresh
+        CFBundleURLTypes:
+          - CFBundleURLName: eu.simplex.alditalkmaster
+            CFBundleURLSchemes:
+              - simplex
+  SimplexWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widget
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: eu.simplex.alditalkmaster.widgets
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) WIDGET_EXTENSION"
+        CODE_SIGN_ENTITLEMENTS: Config/SimplexWidgets.entitlements
+        SKIP_INSTALL: YES
+    info:
+      path: Generated/Widgets-Info.plist
+      properties:
+        CFBundleDisplayName: Simplex
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension

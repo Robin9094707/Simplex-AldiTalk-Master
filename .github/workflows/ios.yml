@@ -1,10 +1,13 @@
 name: iPhone Build
 on:
   push:
-    branches: [main]
+    branches: [main, "claude/**"]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   portal-tests:
     runs-on: ubuntu-24.04
@@ -22,8 +25,11 @@ jobs:
           TEST_BROWSER: webkit
         run: python Tests/test_portal.py
   build:
+    needs: portal-tests
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 30
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - name: Xcode
@@ -32,25 +38,54 @@ jobs:
         run: brew install xcodegen
       - name: Generate project
         run: xcodegen generate
-      - name: Build unsigned iPhone app
+      - name: Build iPhone app with widgets
         run: |
           set -o pipefail
           xcodebuild -project SimplexAldiTalk.xcodeproj -scheme SimplexAldiTalk -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build | tee xcodebuild.log
       - name: Package and verify device IPA
+        id: package
         run: |
           APP=build/Build/Products/Release-iphoneos/SimplexAldiTalk.app
+          APPEX="$APP/PlugIns/SimplexWidgets.appex"
           test -s "$APP/SimplexAldiTalk"
           test -s "$APP/PortalProbe.js"
+          test -s "$APPEX/SimplexWidgets"
+          test -d "$APP/Metadata.appintents"
           /usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print NSExtension:NSExtensionPointIdentifier' "$APPEX/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print BGTaskSchedulerPermittedIdentifiers:0' "$APP/Info.plist"
+          # Ad-hoc signature carries the app group entitlement to the re-signing tool.
+          codesign --force --sign - --entitlements Config/SimplexWidgets.entitlements "$APPEX"
+          codesign --force --sign - --entitlements Config/SimplexAldiTalk.entitlements "$APP"
+          codesign -d --entitlements - "$APP"
+          VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")
+          NAME="Simplex-AldiTalk-${VERSION}-${BUILD}.ipa"
           mkdir -p package/Payload out
           cp -R "$APP" package/Payload/
-          (cd package && zip -q -r ../out/Simplex-AldiTalk-Master-unsigned.ipa Payload)
-          unzip -tq out/Simplex-AldiTalk-Master-unsigned.ipa
+          (cd package && zip -q -r -y "../out/$NAME" Payload)
+          unzip -tq "out/$NAME"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "ipa=out/$NAME" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: Simplex-AldiTalk-Master-iPhone
-          path: out/Simplex-AldiTalk-Master-unsigned.ipa
+          name: Simplex-AldiTalk-iPhone-${{ steps.package.outputs.version }}-${{ steps.package.outputs.build }}
+          path: ${{ steps.package.outputs.ipa }}
           if-no-files-found: error
+      - name: Publish update as GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.package.outputs.version }}-${{ steps.package.outputs.build }}
+          IPA: ${{ steps.package.outputs.ipa }}
+          TITLE: Simplex ALDI TALK ${{ steps.package.outputs.version }} (${{ steps.package.outputs.build }})
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$IPA" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$TITLE" --notes-file .github/release-notes.md --latest
+          fi
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
