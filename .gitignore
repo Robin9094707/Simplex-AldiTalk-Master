@@ -8,3 +8,9 @@ xcuserdata/
 *.p12
 *.mobileprovision
 .env*
+# Python-Script: Zugangsdaten, Browserprofil, Status und Protokoll bleiben lokal
+Python/alditalk_config.ini
+Python/alditalk_browserprofil/
+Python/alditalk_status.json
+Python/alditalk.log*
+__pycache__/

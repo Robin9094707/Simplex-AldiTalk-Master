@@ -2,6 +2,10 @@
 
 Unabhängige native iPhone-App ab iOS 26. Kein eigener Server, keine Registrierung bei Simplex, kein Tracking. Nicht mit ALDI TALK verbunden. Die App ändert keinen Tarif und lädt kein Guthaben auf.
 
+## Python-Script für Mac, Windows und VPS
+
+Im Ordner [`Python/`](Python/README.md) liegt `simplex_alditalk.py`: ein einzelnes Script mit derselben Portal-Erkennung wie die App. Es meldet sich mit den Daten aus `alditalk_config.ini` selbst an, prüft standardmäßig jede Minute (einstellbar, z. B. alle 10 Sekunden) und bucht das Gratis-GB nach, wenn weniger als 1 GB übrig ist. Die App selbst bleibt unverändert.
+
 ## Version 1.0.4
 
 **Bis 3 GB gratis auffüllen** prüft jeden 1-GB-Schritt erneut. Erst wenn die vorige Buchung durch den neuen Datenstand bestätigt wurde, kann die App die nächste auslösen. Sie überschreitet das gewählte Restvolumen-Limit nicht. Laut ALDI TALK gilt normalerweise weniger als 1 GB; ein bloß aktiver Knopf ohne ausdrückliches Gratis-Angebot hebt die Schwelle nicht auf. Preise, unklare Ergebnisse und notwendige Verifikationen stoppen den Ablauf.
